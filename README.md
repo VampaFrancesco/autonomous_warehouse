@@ -9,3 +9,13 @@ La demo prevede scenari in cui una corsia si chiude, una postazione diventa indi
 L'architettura prevede un **simulatore Java**, un **Fleet Manager Spring Boot** e una **dashboard web**. Il repository contiene la base Spring Boot. Lo sviluppo è organizzato nelle [user story](https://github.com/VampaFrancesco/autonomous_warehouse/issues) e negli [sprint](https://github.com/VampaFrancesco/autonomous_warehouse/milestones).
 
 Licenza [MIT](LICENSE).
+
+## Caricare uno scenario
+
+Con Java 21 e Maven, `mvn spring-boot:run` carica lo [scenario demo](src/main/resources/scenario.json). Per provare un altro layout con lo stesso formato, dalla radice del progetto esegui il comando seguente.
+
+```sh
+WAREHOUSE_SCENARIO="file:$PWD/src/test/resources/scenario-alternativo.json" mvn spring-boot:run
+```
+
+Spring interrompe l'avvio se la configurazione è invalida. `mvn test` verifica il caricamento dei due layout e il rifiuto delle configurazioni con errori.
