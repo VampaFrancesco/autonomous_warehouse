@@ -1,0 +1,443 @@
+package it.se4as.warehouse.planning;
+
+import it.se4as.warehouse.components.Cell;
+import it.se4as.warehouse.components.Depot;
+import it.se4as.warehouse.components.Scenario;
+import it.se4as.warehouse.components.Station;
+import it.se4as.warehouse.coordinator.CoordinatorService;
+import it.se4as.warehouse.orders.OrderModels.MissionDto;
+import it.se4as.warehouse.orders.OrderModels.MissionStatus;
+import it.se4as.warehouse.orders.OrderModels.OrderDto;
+import it.se4as.warehouse.orders.OrderModels.OrderPriority;
+import it.se4as.warehouse.orders.OrderModels.OrderRequest;
+import it.se4as.warehouse.orders.OrderModels.OrderStatus;
+import it.se4as.warehouse.orders.OrderModels.OrderSubmissionResponse;
+import it.se4as.warehouse.orders.OrderModels.PlanRequest;
+import it.se4as.warehouse.orders.OrderModels.PlanResponse;
+import it.se4as.warehouse.planning.EnergyEstimator.EnergyEstimate;
+import it.se4as.warehouse.protocol.Protocol.CommandAction;
+import it.se4as.warehouse.protocol.Protocol.CommandDto;
+import it.se4as.warehouse.protocol.Protocol.PositionDto;
+import it.se4as.warehouse.protocol.Protocol.RobotStatus;
+import it.se4as.warehouse.protocol.Protocol.RobotTelemetryDto;
+import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
+import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
+import it.se4as.warehouse.protocol.ProtocolValidator;
+import it.se4as.warehouse.routing.GridRouter.MapConstraints;
+import it.se4as.warehouse.simulator.SimulatorService;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+@Service
+public class OrderPlanningService {
+
+    public static final long STARVATION_THRESHOLD_TICKS = 12L;
+
+    private final Scenario scenario;
+    private final Map<String, Depot> depotsByContainer;
+    private final EnergyEstimator energyEstimator;
+    private final CoordinatorService coordinatorService;
+    private final ProtocolValidator protocolValidator;
+    private final ConcurrentHashMap<String, RunPlanningState> runs = new ConcurrentHashMap<>();
+
+    public OrderPlanningService(Scenario scenario,
+                                EnergyEstimator energyEstimator,
+                                CoordinatorService coordinatorService,
+                                ProtocolValidator protocolValidator) {
+        this.scenario = scenario;
+        this.energyEstimator = energyEstimator;
+        this.coordinatorService = coordinatorService;
+        this.protocolValidator = protocolValidator;
+
+        Map<String, Depot> index = new LinkedHashMap<>();
+        for (Depot depot : scenario.getDepots()) {
+            index.put(depot.container(), depot);
+        }
+        this.depotsByContainer = Map.copyOf(index);
+    }
+
+    public OrderSubmissionResponse submitOrder(OrderRequest request) {
+        validateOrderRequest(request);
+        String runId = resolveRunId(request.runId());
+        RunPlanningState state = runs.computeIfAbsent(runId, id -> new RunPlanningState());
+
+        state.lock.writeLock().lock();
+        try {
+            OrderDto existing = state.orders.get(request.orderId());
+            if (existing != null) {
+                verifyIdempotentPayload(existing, request);
+                MissionDto existingMission = existing.missionId() == null ? null : state.missions.get(existing.missionId());
+                return new OrderSubmissionResponse(existing, existingMission, true);
+            }
+
+            long arrivalTick = request.arrivalTick() != null ? request.arrivalTick() : currentTickOrZero(runId);
+            OrderDto created = new OrderDto(
+                    runId,
+                    request.orderId(),
+                    request.containerId(),
+                    request.priority(),
+                    request.deadline(),
+                    arrivalTick,
+                    OrderStatus.QUEUED,
+                    null
+            );
+            state.orders.put(created.orderId(), created);
+            return new OrderSubmissionResponse(created, null, false);
+        } finally {
+            state.lock.writeLock().unlock();
+        }
+    }
+
+    public List<OrderDto> prioritizedQueue(String requestedRunId, Long requestedTick) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.get(runId);
+        if (state == null) {
+            return List.of();
+        }
+        long tick = requestedTick != null ? requestedTick : currentTickOrZero(runId);
+        if (tick < 0) {
+            throw ProtocolException.badRequest("INVALID_TICK", "currentTick non può essere negativo", List.of());
+        }
+
+        state.lock.readLock().lock();
+        try {
+            return state.orders.values().stream()
+                    .filter(order -> order.status() == OrderStatus.QUEUED)
+                    .sorted(orderComparatorAt(tick))
+                    .toList();
+        } finally {
+            state.lock.readLock().unlock();
+        }
+    }
+
+    public OrderSubmissionResponse getOrder(String requestedRunId, String orderId) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.get(runId);
+        if (state == null) {
+            throw ProtocolException.notFound("ORDER_NOT_FOUND", "Ordine " + orderId + " non trovato nella run " + runId);
+        }
+        state.lock.readLock().lock();
+        try {
+            OrderDto order = state.orders.get(orderId);
+            if (order == null) {
+                throw ProtocolException.notFound("ORDER_NOT_FOUND", "Ordine " + orderId + " non trovato nella run " + runId);
+            }
+            MissionDto mission = order.missionId() == null ? null : state.missions.get(order.missionId());
+            return new OrderSubmissionResponse(order, mission, false);
+        } finally {
+            state.lock.readLock().unlock();
+        }
+    }
+
+    public List<MissionDto> missions(String requestedRunId) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.get(runId);
+        if (state == null) {
+            return List.of();
+        }
+        state.lock.readLock().lock();
+        try {
+            return List.copyOf(state.missions.values());
+        } finally {
+            state.lock.readLock().unlock();
+        }
+    }
+
+    public PlanResponse planForRun(PlanRequest request) {
+        String runId = resolveRunId(request != null ? request.runId() : null);
+        MapConstraints constraints = request != null ? request.toConstraints() : MapConstraints.NONE;
+        boolean dispatch = request != null && request.dispatchCommands();
+
+        SnapshotDto snapshot = resolveSnapshotForRun(runId);
+        PlanResponse plan = planAssignments(snapshot, constraints);
+
+        if (dispatch) {
+            for (MissionDto mission : plan.newlyAssigned()) {
+                coordinatorService.dispatchCommand(mission.initialCommand());
+            }
+        }
+        return plan;
+    }
+
+    public PlanResponse planAssignments(SnapshotDto snapshot) {
+        return planAssignments(snapshot, MapConstraints.NONE);
+    }
+
+    public PlanResponse planAssignments(SnapshotDto snapshot, MapConstraints constraints) {
+        List<String> snapshotErrors = protocolValidator.validateSnapshot(snapshot);
+        if (!snapshotErrors.isEmpty()) {
+            throw ProtocolException.badRequest("MALFORMED_SNAPSHOT", "Snapshot malformato per pianificazione", snapshotErrors);
+        }
+
+        MapConstraints effectiveConstraints = constraints == null ? MapConstraints.NONE : constraints;
+        String runId = snapshot.runId();
+        long currentTick = snapshot.tick();
+        RunPlanningState state = runs.computeIfAbsent(runId, id -> new RunPlanningState());
+
+        state.lock.writeLock().lock();
+        try {
+            Set<String> busyRobots = new HashSet<>();
+            Set<String> busyStations = new HashSet<>();
+            Set<String> reservedContainers = new HashSet<>();
+
+            for (MissionDto mission : state.missions.values()) {
+                if (mission.status() == MissionStatus.ASSIGNED) {
+                    busyRobots.add(mission.robotId());
+                    busyStations.add(mission.stationId());
+                    reservedContainers.add(mission.containerId());
+                }
+            }
+            for (RobotTelemetryDto robot : snapshot.robots()) {
+                if (robot.load() != null) {
+                    reservedContainers.add(robot.load());
+                }
+            }
+
+            List<OrderDto> candidates = state.orders.values().stream()
+                    .filter(order -> order.status() == OrderStatus.QUEUED)
+                    .sorted(orderComparatorAt(currentTick))
+                    .toList();
+
+            List<MissionDto> newlyAssigned = new ArrayList<>();
+            for (OrderDto order : candidates) {
+                if (reservedContainers.contains(order.containerId())) {
+                    continue;
+                }
+                Depot depot = depotsByContainer.get(order.containerId());
+                if (depot == null) {
+                    continue;
+                }
+
+                Optional<AssignmentCandidate> best = selectBestPair(
+                        snapshot, depot, busyRobots, busyStations, effectiveConstraints
+                );
+                if (best.isEmpty()) {
+                    continue;
+                }
+
+                AssignmentCandidate chosen = best.get();
+                long nextPlanVersion = ++state.planVersion;
+                String missionId = "M-" + order.orderId();
+                CommandDto initialCommand = new CommandDto(
+                        runId,
+                        chosen.robotId(),
+                        "cmd-assign-" + missionId + "-v" + nextPlanVersion,
+                        nextPlanVersion,
+                        currentTick,
+                        CommandAction.ASSIGN_MISSION,
+                        missionId,
+                        PositionDto.fromCell(depot.cell())
+                );
+
+                MissionDto mission = new MissionDto(
+                        missionId,
+                        runId,
+                        order.orderId(),
+                        order.containerId(),
+                        chosen.robotId(),
+                        chosen.stationId(),
+                        depot.id(),
+                        MissionStatus.ASSIGNED,
+                        nextPlanVersion,
+                        currentTick,
+                        chosen.estimate().estimatedDeliverySteps(),
+                        chosen.estimate().requiredEnergy(),
+                        chosen.estimate().pickupPath(),
+                        chosen.estimate().deliveryPath(),
+                        initialCommand
+                );
+
+                state.missions.put(missionId, mission);
+                state.orders.put(order.orderId(), order.withStatus(OrderStatus.ASSIGNED, missionId));
+                busyRobots.add(chosen.robotId());
+                busyStations.add(chosen.stationId());
+                reservedContainers.add(order.containerId());
+                newlyAssigned.add(mission);
+            }
+
+            List<OrderDto> remaining = state.orders.values().stream()
+                    .filter(order -> order.status() == OrderStatus.QUEUED)
+                    .sorted(orderComparatorAt(currentTick))
+                    .toList();
+
+            return new PlanResponse(runId, currentTick, state.planVersion, newlyAssigned, remaining);
+        } finally {
+            state.lock.writeLock().unlock();
+        }
+    }
+
+    public MissionDto completeMission(String requestedRunId, String missionId) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.get(runId);
+        if (state == null) {
+            throw ProtocolException.notFound("MISSION_NOT_FOUND", "Missione " + missionId + " non trovata nella run " + runId);
+        }
+        state.lock.writeLock().lock();
+        try {
+            MissionDto existing = state.missions.get(missionId);
+            if (existing == null) {
+                throw ProtocolException.notFound("MISSION_NOT_FOUND", "Missione " + missionId + " non trovata nella run " + runId);
+            }
+            MissionDto completed = existing.withStatus(MissionStatus.COMPLETED);
+            state.missions.put(missionId, completed);
+            OrderDto order = state.orders.get(existing.orderId());
+            if (order != null) {
+                state.orders.put(order.orderId(), order.withStatus(OrderStatus.COMPLETED, missionId));
+            }
+            return completed;
+        } finally {
+            state.lock.writeLock().unlock();
+        }
+    }
+
+    public void clearAll() {
+        runs.clear();
+    }
+
+    public static boolean isHighPriority(OrderDto order, long currentTick) {
+        return order.priority() == OrderPriority.URGENT
+                || (currentTick - order.arrivalTick()) >= STARVATION_THRESHOLD_TICKS;
+    }
+
+    public static Comparator<OrderDto> orderComparatorAt(long currentTick) {
+        return Comparator
+                .comparing((OrderDto o) -> !isHighPriority(o, currentTick))
+                .thenComparingLong(OrderDto::deadline)
+                .thenComparingLong(OrderDto::arrivalTick)
+                .thenComparing(OrderDto::orderId);
+    }
+
+    private Optional<AssignmentCandidate> selectBestPair(SnapshotDto snapshot,
+                                                         Depot depot,
+                                                         Set<String> busyRobots,
+                                                         Set<String> busyStations,
+                                                         MapConstraints constraints) {
+        AssignmentCandidate best = null;
+        for (RobotTelemetryDto robot : snapshot.robots()) {
+            if (!isRobotEligible(robot, busyRobots)) {
+                continue;
+            }
+            Cell robotCell = robot.position().toCell();
+            for (Station station : scenario.getStations()) {
+                if (busyStations.contains(station.id())
+                        || constraints.unavailableStations().contains(station.id())) {
+                    continue;
+                }
+                Optional<EnergyEstimate> estimateOpt = energyEstimator.estimateCycle(
+                        robotCell, depot.cell(), station.cell(), depot.cell(), constraints
+                );
+                if (estimateOpt.isEmpty() || !estimateOpt.get().isFeasibleFor(robot.energy())) {
+                    continue;
+                }
+                AssignmentCandidate candidate = new AssignmentCandidate(
+                        robot.robotId(), station.id(), estimateOpt.get()
+                );
+                if (best == null || CANDIDATE_COMPARATOR.compare(candidate, best) < 0) {
+                    best = candidate;
+                }
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    private static boolean isRobotEligible(RobotTelemetryDto robot, Set<String> busyRobots) {
+        return !busyRobots.contains(robot.robotId())
+                && robot.load() == null
+                && (robot.status() == RobotStatus.IDLE || robot.status() == RobotStatus.WAITING);
+    }
+
+    private void validateOrderRequest(OrderRequest request) {
+        if (request == null) {
+            throw ProtocolException.badRequest("INVALID_ORDER", "Payload ordine obbligatorio", List.of());
+        }
+        List<String> errors = new ArrayList<>();
+        if (request.runId() != null && request.runId().isBlank()) {
+            errors.add("runId non può essere vuoto");
+        }
+        if (request.orderId() == null || request.orderId().isBlank()) {
+            errors.add("orderId è obbligatorio");
+        }
+        if (request.containerId() == null || request.containerId().isBlank()) {
+            errors.add("containerId è obbligatorio");
+        } else if (!depotsByContainer.containsKey(request.containerId())) {
+            errors.add("Contenitore inesistente nello scenario: " + request.containerId());
+        }
+        if (request.priority() == null) {
+            errors.add("priority è obbligatoria (URGENT o ORDINARY)");
+        }
+        if (request.deadline() == null || request.deadline() < 0) {
+            errors.add("deadline è obbligatoria e deve essere >= 0");
+        }
+        if (request.arrivalTick() != null && request.arrivalTick() < 0) {
+            errors.add("arrivalTick deve essere >= 0");
+        }
+        if (!errors.isEmpty()) {
+            throw ProtocolException.badRequest("INVALID_ORDER", "Ordine malformato o invalido", errors);
+        }
+    }
+
+    private static void verifyIdempotentPayload(OrderDto existing, OrderRequest incoming) {
+        boolean sameContainer = Objects.equals(existing.containerId(), incoming.containerId());
+        boolean samePriority = existing.priority() == incoming.priority();
+        boolean sameDeadline = existing.deadline() == incoming.deadline();
+        boolean sameArrival = incoming.arrivalTick() == null || existing.arrivalTick() == incoming.arrivalTick();
+
+        if (!sameContainer || !samePriority || !sameDeadline || !sameArrival) {
+            throw ProtocolException.conflict(
+                    "ORDER_CONFLICT",
+                    "orderId '" + existing.orderId() + "' già registrato nella run " + existing.runId()
+                            + " con dati diversi (contenitore=" + existing.containerId()
+                            + ", priorità=" + existing.priority()
+                            + ", scadenza=" + existing.deadline()
+                            + ", arrivalTick=" + existing.arrivalTick() + ")"
+            );
+        }
+    }
+
+    private SnapshotDto resolveSnapshotForRun(String runId) {
+        try {
+            return coordinatorService.latestSnapshot(runId);
+        } catch (ProtocolException notFound) {
+            coordinatorService.syncFromSimulator();
+            return coordinatorService.latestSnapshot(runId);
+        }
+    }
+
+    private long currentTickOrZero(String runId) {
+        try {
+            return coordinatorService.latestSnapshot(runId).tick();
+        } catch (ProtocolException ignored) {
+            return 0L;
+        }
+    }
+
+    private static String resolveRunId(String runId) {
+        return (runId == null || runId.isBlank()) ? SimulatorService.DEFAULT_RUN_ID : runId.trim();
+    }
+
+    private record AssignmentCandidate(String robotId, String stationId, EnergyEstimate estimate) {
+    }
+
+    private static final Comparator<AssignmentCandidate> CANDIDATE_COMPARATOR = Comparator
+            .comparingInt((AssignmentCandidate c) -> c.estimate().estimatedDeliverySteps())
+            .thenComparing(AssignmentCandidate::robotId)
+            .thenComparing(AssignmentCandidate::stationId);
+
+    private static final class RunPlanningState {
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+        private final Map<String, OrderDto> orders = new LinkedHashMap<>();
+        private final Map<String, MissionDto> missions = new LinkedHashMap<>();
+        private long planVersion = 0L;
+    }
+}
