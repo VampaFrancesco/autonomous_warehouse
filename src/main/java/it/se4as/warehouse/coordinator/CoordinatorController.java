@@ -7,6 +7,7 @@ import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.CommandStatus;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 @RestController
+@Profile("!simulator")
 @RequestMapping("/api/coordinator")
 public class CoordinatorController {
 

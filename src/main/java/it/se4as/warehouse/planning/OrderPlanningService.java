@@ -26,6 +26,7 @@ import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.routing.GridRouter.MapConstraints;
 import it.se4as.warehouse.simulator.SimulatorService;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -42,6 +43,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 
 @Service
+@Profile("!simulator")
 public class OrderPlanningService {
 
     public static final long STARVATION_THRESHOLD_TICKS = 12L;
@@ -289,17 +291,25 @@ public class OrderPlanningService {
 
         state.lock.writeLock().lock();
         try {
+            if (snapshot.tick() < state.executionTick) {
+                return;
+            }
+            if (snapshot.tick() > state.executionTick) {
+                state.executionTick = snapshot.tick();
+                state.processedMissions.clear();
+            }
             Map<String, RobotTelemetryDto> robots = snapshot.robotsById();
             long planVersion = Math.max(state.planVersion, simulatorPlanVersion);
             for (var entry : state.missions.entrySet()) {
                 MissionDto mission = entry.getValue();
-                if (!mission.status().isActive()) {
+                if (!mission.status().isActive() || state.processedMissions.contains(mission.missionId())) {
                     continue;
                 }
 
                 MissionDto updated = MissionExecution.advance(mission, robots.get(mission.robotId()),
                         snapshot.tick(), planVersion, execute);
                 entry.setValue(updated);
+                state.processedMissions.add(mission.missionId());
                 if (updated.status() == MissionStatus.COMPLETED) {
                     OrderDto order = state.orders.get(mission.orderId());
                     state.orders.put(order.orderId(), order.withStatus(OrderStatus.COMPLETED, mission.missionId()));
@@ -473,6 +483,8 @@ public class OrderPlanningService {
         private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
         private final Map<String, OrderDto> orders = new LinkedHashMap<>();
         private final Map<String, MissionDto> missions = new LinkedHashMap<>();
+        private final Set<String> processedMissions = new HashSet<>();
         private long planVersion = 0L;
+        private long executionTick = -1L;
     }
 }

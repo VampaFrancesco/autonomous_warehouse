@@ -60,6 +60,16 @@ class CoordinatorServiceTest {
             }
 
             @Override
+            public SnapshotDto advanceTick() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public SnapshotDto reset(String runId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
             public CommandResultDto sendCommand(CommandDto command) {
                 return stubCommandResult.get();
             }

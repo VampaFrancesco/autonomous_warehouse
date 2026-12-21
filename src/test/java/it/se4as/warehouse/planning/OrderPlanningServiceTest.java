@@ -71,6 +71,10 @@ class OrderPlanningServiceTest {
             @Override
             public SnapshotDto fetchSnapshot() { throw new UnsupportedOperationException(); }
             @Override
+            public SnapshotDto advanceTick() { throw new UnsupportedOperationException(); }
+            @Override
+            public SnapshotDto reset(String runId) { throw new UnsupportedOperationException(); }
+            @Override
             public CommandResultDto sendCommand(CommandDto command) { throw new UnsupportedOperationException(); }
         };
         CoordinatorService coordinator = new CoordinatorService(unusedClient, validator, s);

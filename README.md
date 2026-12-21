@@ -10,7 +10,31 @@ L'architettura prevede un **simulatore Java**, un **Fleet Manager Spring Boot** 
 
 Licenza [MIT](LICENSE).
 
-## Caricare uno scenario
+## Avvio con Docker Compose
+
+Dalla radice del progetto, con Docker in esecuzione, avvia entrambi i servizi con `docker compose up --build`. Il coordinatore risponde su `http://localhost:8080` e comunica con il simulatore sulla rete di Compose. Entrambi caricano lo [scenario demo](src/main/resources/scenario.json).
+
+Quando il coordinatore risponde a `GET /actuator/health`, esegui questi comandi in un altro terminale per resettare lo scenario, provare un ordine per il contenitore A e ripetere l'invio con lo stesso ID.
+
+```sh
+warehouse_url=http://localhost:8080
+curl -fsS -X POST "$warehouse_url/api/coordinator/reset"
+
+warehouse_order='{"orderId":"O-A","containerId":"A","priority":"ORDINARY","deadline":20}'
+curl -fsS -X POST "$warehouse_url/api/orders" -H 'Content-Type: application/json' -d "$warehouse_order"
+curl -fsS -X POST "$warehouse_url/api/orders" -H 'Content-Type: application/json' -d "$warehouse_order"
+curl -fsS -X POST "$warehouse_url/api/orders/plan"
+
+for warehouse_tick in 1 2 3 4 5 6 7 8 9 10; do
+  curl -fsS -X POST "$warehouse_url/api/coordinator/tick" > /dev/null || break
+done
+
+curl -fsS "$warehouse_url/api/orders/missions"
+```
+
+Il risultato atteso è una missione `COMPLETED` con un evento `DELIVERY_CONFIRMED` e un evento `CONTAINER_RETURNED`. Un nuovo reset azzera la run di prova. Per fermare i container, usa `docker compose down`.
+
+## Avvio locale e scenario alternativo
 
 Con Java 21 e Maven, `mvn spring-boot:run` carica lo [scenario demo](src/main/resources/scenario.json). Per provare un altro layout con lo stesso formato, dalla radice del progetto esegui il comando seguente.
 

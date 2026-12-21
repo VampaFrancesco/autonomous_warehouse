@@ -14,6 +14,7 @@ import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.protocol.ProtocolValidator.CommandValidation;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -28,6 +29,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 @Service
+@Profile("!coordinator")
 public class SimulatorService {
 
     public static final String DEFAULT_RUN_ID = "run-1";

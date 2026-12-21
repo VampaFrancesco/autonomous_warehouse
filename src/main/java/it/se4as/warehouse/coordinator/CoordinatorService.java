@@ -14,6 +14,7 @@ import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.protocol.ProtocolValidator.CommandValidation;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 @Service
+@Profile("!simulator")
 public class CoordinatorService {
 
     private final SimulatorClient simulatorClient;
@@ -100,6 +102,14 @@ public class CoordinatorService {
     }
 
     public SnapshotIngestionResponseDto ingestSnapshot(SnapshotDto snapshot) {
+        return ingestSnapshot(snapshot, false);
+    }
+
+    void ingestTickSnapshot(SnapshotDto snapshot) {
+        ingestSnapshot(snapshot, true);
+    }
+
+    private SnapshotIngestionResponseDto ingestSnapshot(SnapshotDto snapshot, boolean allowSameTick) {
         List<String> errors = validator.validateSnapshot(snapshot);
         if (!errors.isEmpty()) {
             throw ProtocolException.badRequest("MALFORMED_SNAPSHOT", "Snapshot malformato rifiutato", errors);
@@ -109,7 +119,7 @@ public class CoordinatorService {
         runState.lock.writeLock().lock();
         try {
             if (runState.latestSnapshot != null) {
-                validateMonotonicOrdering(runState.latestSnapshot, snapshot);
+                validateMonotonicOrdering(runState.latestSnapshot, snapshot, allowSameTick);
             }
 
             runState.latestSnapshot = snapshot;
@@ -248,7 +258,7 @@ public class CoordinatorService {
         return runState;
     }
 
-    private static void validateMonotonicOrdering(SnapshotDto latest, SnapshotDto incoming) {
+    private static void validateMonotonicOrdering(SnapshotDto latest, SnapshotDto incoming, boolean allowSameTick) {
         if (incoming.sequence() < latest.sequence()
                 || incoming.tick() < latest.tick()
                 || incoming.mapVersion() < latest.mapVersion()) {
@@ -261,7 +271,9 @@ public class CoordinatorService {
                             + ", tick=" + latest.tick() + ", mapVersion=" + latest.mapVersion() + ")"
             );
         }
-        if (incoming.sequence().equals(latest.sequence()) || incoming.tick().equals(latest.tick())) {
+        boolean sameSequence = incoming.sequence().equals(latest.sequence());
+        boolean sameTick = incoming.tick().equals(latest.tick());
+        if ((sameSequence || sameTick) && !(allowSameTick && sameSequence && sameTick)) {
             throw ProtocolException.conflict(
                     "DUPLICATE_SNAPSHOT",
                     "Snapshot duplicato per runId=" + incoming.runId()

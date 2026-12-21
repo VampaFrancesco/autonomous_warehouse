@@ -1,0 +1,25 @@
+x-warehouse: &warehouse
+  build: .
+  image: autonomous-warehouse:local
+  healthcheck:
+    test: [CMD, curl, --fail, --silent, http://127.0.0.1:8080/actuator/health]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+services:
+  simulator:
+    <<: *warehouse
+    environment:
+      SPRING_PROFILES_ACTIVE: simulator
+
+  coordinator:
+    <<: *warehouse
+    environment:
+      SPRING_PROFILES_ACTIVE: coordinator
+      WAREHOUSE_SIMULATOR_BASE_URL: http://simulator:8080
+    depends_on:
+      simulator:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"

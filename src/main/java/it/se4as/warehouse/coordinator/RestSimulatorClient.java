@@ -8,6 +8,7 @@ import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -19,8 +20,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.Optional;
 
 @Component
+@Profile("!simulator")
 public class RestSimulatorClient implements SimulatorClient {
 
     private static final String ERROR_CODE = "SIMULATOR_COMMUNICATION_ERROR";
@@ -51,12 +54,23 @@ public class RestSimulatorClient implements SimulatorClient {
 
     @Override
     public SnapshotDto fetchSnapshot() {
+        return readSnapshot(restClient.get().uri("/api/simulator/snapshot"));
+    }
+
+    @Override
+    public SnapshotDto advanceTick() {
+        return readSnapshot(restClient.post().uri("/api/simulator/tick"));
+    }
+
+    @Override
+    public SnapshotDto reset(String runId) {
+        return readSnapshot(restClient.post().uri(builder -> builder.path("/api/simulator/reset")
+                .queryParamIfPresent("runId", Optional.ofNullable(runId)).build()));
+    }
+
+    private SnapshotDto readSnapshot(RestClient.RequestHeadersSpec<?> request) {
         try {
-            SnapshotDto snapshot = restClient.get()
-                    .uri("/api/simulator/snapshot")
-                    .accept(MediaType.APPLICATION_JSON)
-                    .retrieve()
-                    .body(SnapshotDto.class);
+            SnapshotDto snapshot = request.accept(MediaType.APPLICATION_JSON).retrieve().body(SnapshotDto.class);
             if (snapshot == null) {
                 throw ProtocolException.badGateway(ERROR_CODE, "Risposta snapshot vuota dal simulatore", null);
             }

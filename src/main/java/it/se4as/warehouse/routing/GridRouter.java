@@ -3,6 +3,7 @@ package it.se4as.warehouse.routing;
 import it.se4as.warehouse.components.Cell;
 import it.se4as.warehouse.components.Edge;
 import it.se4as.warehouse.components.Scenario;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayDeque;
@@ -18,6 +19,7 @@ import java.util.Queue;
 import java.util.Set;
 
 @Component
+@Profile("!simulator")
 public class GridRouter {
 
     private static final int[][] DIRECTIONS = {

@@ -8,6 +8,7 @@ import it.se4as.warehouse.orders.OrderModels.PlanRequest;
 import it.se4as.warehouse.orders.OrderModels.PlanResponse;
 import it.se4as.warehouse.planning.OrderPlanningService;
 import it.se4as.warehouse.simulator.SimulatorController;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 @RestController
+@Profile("!simulator")
 @RequestMapping("/api/orders")
 public class OrderController {
 

@@ -4,6 +4,7 @@ import it.se4as.warehouse.components.Cell;
 import it.se4as.warehouse.components.Scenario;
 import it.se4as.warehouse.routing.GridRouter;
 import it.se4as.warehouse.routing.GridRouter.MapConstraints;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.util.Collection;
@@ -12,6 +13,7 @@ import java.util.Optional;
 import java.util.OptionalInt;
 
 @Component
+@Profile("!simulator")
 public class EnergyEstimator {
 
     private final Scenario scenario;

@@ -8,5 +8,9 @@ public interface SimulatorClient {
 
     SnapshotDto fetchSnapshot();
 
+    SnapshotDto advanceTick();
+
+    SnapshotDto reset(String runId);
+
     CommandResultDto sendCommand(CommandDto command);
 }

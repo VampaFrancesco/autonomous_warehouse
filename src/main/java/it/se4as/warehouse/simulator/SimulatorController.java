@@ -7,6 +7,8 @@ import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.CommandStatus;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.simulator.SimulatorService.CommandSubmissionOutcome;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@Profile("!coordinator")
 @RequestMapping("/api/simulator")
 public class SimulatorController {
 
@@ -26,11 +29,11 @@ public class SimulatorController {
     private final OrderPlanningService planningService;
     private final CoordinatorService coordinatorService;
 
-    public SimulatorController(SimulatorService simulatorService, OrderPlanningService planningService,
-                               CoordinatorService coordinatorService) {
+    public SimulatorController(SimulatorService simulatorService, ObjectProvider<OrderPlanningService> planningService,
+                               ObjectProvider<CoordinatorService> coordinatorService) {
         this.simulatorService = simulatorService;
-        this.planningService = planningService;
-        this.coordinatorService = coordinatorService;
+        this.planningService = planningService.getIfAvailable();
+        this.coordinatorService = coordinatorService.getIfAvailable();
     }
 
     @GetMapping("/snapshot")
@@ -53,11 +56,15 @@ public class SimulatorController {
 
     @PostMapping("/tick")
     public SnapshotDto advanceTick() {
-        return simulatorService.advanceTick(planningService::advanceMissions);
+        return planningService == null ? simulatorService.advanceTick()
+                : simulatorService.advanceTick(planningService::advanceMissions);
     }
 
     @PostMapping("/reset")
     public SnapshotDto reset(@RequestParam(required = false) String runId) {
+        if (planningService == null) {
+            return simulatorService.reset(runId);
+        }
         return simulatorService.reset(runId, resetRunId -> {
             planningService.clearRun(resetRunId);
             coordinatorService.clearRun(resetRunId);
