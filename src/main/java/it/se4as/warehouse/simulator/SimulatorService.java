@@ -24,6 +24,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 @Service
 public class SimulatorService {
@@ -55,6 +57,11 @@ public class SimulatorService {
     public record CommandSubmissionOutcome(CommandResultDto result, boolean replayed) {
     }
 
+    @FunctionalInterface
+    public interface TickAction {
+        void advance(SnapshotDto snapshot, long planVersion, Function<CommandDto, CommandResultDto> execute);
+    }
+
     public String activeRunId() {
         return activeRunId.get();
     }
@@ -70,10 +77,15 @@ public class SimulatorService {
     }
 
     public SnapshotDto advanceTick() {
+        return advanceTick((snapshot, version, execute) -> {});
+    }
+
+    public synchronized SnapshotDto advanceTick(TickAction tickAction) {
         SimulationRunState run = activeRun();
         run.writeLock().lock();
         try {
             run.advanceTick();
+            tickAction.advance(run.toSnapshotDto(), run.latestPlanVersion(), command -> submitCommand(command).result());
             return run.toSnapshotDto();
         } finally {
             run.writeLock().unlock();
@@ -94,16 +106,21 @@ public class SimulatorService {
     }
 
     public SnapshotDto reset(String requestedRunId) {
+        return reset(requestedRunId, runId -> {});
+    }
+
+    public synchronized SnapshotDto reset(String requestedRunId, Consumer<String> clearRun) {
         String runId = (requestedRunId == null || requestedRunId.isBlank())
                 ? DEFAULT_RUN_ID
                 : requestedRunId.trim();
         SimulationRunState fresh = new SimulationRunState(runId, scenario);
+        clearRun.accept(runId);
         runs.put(runId, fresh);
         activeRunId.set(runId);
         return fresh.toSnapshotDto();
     }
 
-    public CommandSubmissionOutcome submitCommand(CommandDto command) {
+    public synchronized CommandSubmissionOutcome submitCommand(CommandDto command) {
         SimulationRunState run = activeRun();
 
         CommandValidation validation = validator.validateCommand(command);
@@ -217,6 +234,15 @@ public class SimulatorService {
         public long latestPlanVersion() { return latestPlanVersion; }
         public MutableRobotState robot(String robotId) { return robots.get(robotId); }
 
+        boolean isContainerCarried(String container) {
+            return robots.values().stream().anyMatch(robot -> container.equals(robot.load()));
+        }
+
+        boolean isPickingAt(PositionDto position) {
+            return robots.values().stream().anyMatch(robot -> robot.status() == RobotStatus.PICKING
+                    && position.equals(robot.position()));
+        }
+
         Lock readLock() { return lock.readLock(); }
         Lock writeLock() { return lock.writeLock(); }
 
@@ -229,6 +255,9 @@ public class SimulatorService {
         void advanceTick() {
             this.tick++;
             this.sequence++;
+            for (MutableRobotState robot : robots.values()) {
+                robot.finishPicking(tick);
+            }
         }
 
         CommandResultDto findCommandResult(String commandId) {
@@ -255,6 +284,7 @@ public class SimulatorService {
         private RobotStatus status;
         private String load;
         private CommandResultDto lastResult;
+        private long pickingUntilTick;
 
         MutableRobotState(String robotId, PositionDto position, int energy, RobotStatus status) {
             this.robotId = robotId;
@@ -274,6 +304,17 @@ public class SimulatorService {
         public void setLoad(String load) { this.load = load; }
         public CommandResultDto lastResult() { return lastResult; }
         public void setLastResult(CommandResultDto lastResult) { this.lastResult = lastResult; }
+
+        void startPicking(long untilTick) {
+            pickingUntilTick = untilTick;
+            status = RobotStatus.PICKING;
+        }
+
+        void finishPicking(long tick) {
+            if (status == RobotStatus.PICKING && tick >= pickingUntilTick) {
+                status = RobotStatus.CARRYING;
+            }
+        }
 
         RobotTelemetryDto toTelemetryDto() {
             return new RobotTelemetryDto(robotId, position, energy, status, load, lastResult);

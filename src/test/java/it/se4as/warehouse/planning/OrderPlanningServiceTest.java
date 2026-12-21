@@ -73,7 +73,7 @@ class OrderPlanningServiceTest {
             @Override
             public CommandResultDto sendCommand(CommandDto command) { throw new UnsupportedOperationException(); }
         };
-        CoordinatorService coordinator = new CoordinatorService(unusedClient, validator);
+        CoordinatorService coordinator = new CoordinatorService(unusedClient, validator, s);
         return new OrderPlanningService(s, estimator, coordinator, validator);
     }
 

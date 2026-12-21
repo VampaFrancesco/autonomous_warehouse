@@ -11,6 +11,7 @@ import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.CommandStatus;
 import it.se4as.warehouse.protocol.Protocol.PositionDto;
 import it.se4as.warehouse.protocol.Protocol.RejectionReason;
+import it.se4as.warehouse.protocol.Protocol.RobotStatus;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.simulator.SimulatorService.CommandSubmissionOutcome;
@@ -41,7 +42,7 @@ class SimulatorServiceTest {
                 new Cell(0, 0),
                 new Cell(0, 2),
                 List.of(new Robot("R1", new Cell(0, 1)), new Robot("R2", new Cell(0, 0))),
-                List.of(new Depot("D-A", "A", new Cell(1, 1))),
+                List.of(new Depot("D-A", "A", new Cell(1, 1)), new Depot("D-B", "B", new Cell(1, 0))),
                 List.of(new Station("P1", new Cell(3, 1))),
                 List.of()
         );
@@ -202,5 +203,35 @@ class SimulatorServiceTest {
         ).result().status()).isEqualTo(CommandStatus.EXECUTED);
 
         assertThat(simulatorService.currentSnapshot().robotsById().get("R1").load()).isEqualTo("A");
+    }
+
+    @Test
+    void stationServesOneContainerAtATimeForTwoTicks() {
+        execute("R1", "to-a", CommandAction.MOVE, new PositionDto(1, 1));
+        execute("R1", "pick-a", CommandAction.PICK, null);
+        execute("R2", "to-b", CommandAction.MOVE, new PositionDto(1, 0));
+        execute("R2", "pick-b", CommandAction.PICK, null);
+        execute("R1", "r1-to-station", CommandAction.MOVE, new PositionDto(3, 1));
+        execute("R2", "r2-to-station", CommandAction.MOVE, new PositionDto(3, 1));
+
+        assertThat(execute("R1", "start-a", CommandAction.START_SERVICE, null).status())
+                .isEqualTo(CommandStatus.EXECUTED);
+        assertThat(execute("R2", "start-b-busy", CommandAction.START_SERVICE, null).status())
+                .isEqualTo(CommandStatus.REJECTED);
+        assertThat(execute("R1", "leave-early", CommandAction.MOVE, new PositionDto(2, 1)).status())
+                .isEqualTo(CommandStatus.REJECTED);
+
+        assertThat(simulatorService.advanceTick().robotsById().get("R1").status()).isEqualTo(RobotStatus.PICKING);
+        assertThat(simulatorService.advanceTick().robotsById().get("R1").status()).isEqualTo(RobotStatus.CARRYING);
+        assertThat(execute("R1", "return-at-station", CommandAction.RETURN_CONTAINER, null).status())
+                .isEqualTo(CommandStatus.REJECTED);
+        assertThat(execute("R2", "start-b-free", CommandAction.START_SERVICE, null).status())
+                .isEqualTo(CommandStatus.EXECUTED);
+    }
+
+    private CommandResultDto execute(String robotId, String commandId, CommandAction action, PositionDto destination) {
+        long tick = simulatorService.currentSnapshot().tick();
+        return simulatorService.submitCommand(new CommandDto(
+                "run-1", robotId, commandId, 1L, tick, action, "M-" + robotId, destination)).result();
     }
 }

@@ -1,13 +1,17 @@
 package it.se4as.warehouse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import it.se4as.warehouse.coordinator.CoordinatorService;
+import it.se4as.warehouse.components.Cell;
+import it.se4as.warehouse.orders.OrderModels.MissionDto;
+import it.se4as.warehouse.orders.OrderModels.MissionEvent;
+import it.se4as.warehouse.orders.OrderModels.MissionEventType;
+import it.se4as.warehouse.orders.OrderModels.MissionStatus;
 import it.se4as.warehouse.orders.OrderModels.OrderPriority;
 import it.se4as.warehouse.orders.OrderModels.OrderRequest;
 import it.se4as.warehouse.orders.OrderModels.PlanRequest;
-import it.se4as.warehouse.planning.OrderPlanningService;
+import it.se4as.warehouse.protocol.Protocol.RobotStatus;
+import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.simulator.SimulatorController;
-import it.se4as.warehouse.simulator.SimulatorService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,8 +20,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -35,20 +42,10 @@ class OrderPlanningIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @Autowired
-    private SimulatorService simulatorService;
-
-    @Autowired
-    private CoordinatorService coordinatorService;
-
-    @Autowired
-    private OrderPlanningService orderPlanningService;
-
     @BeforeEach
-    void resetAll() {
-        simulatorService.reset("run-1");
-        coordinatorService.clearAll();
-        orderPlanningService.clearAll();
+    void resetRun() throws Exception {
+        mockMvc.perform(post("/api/simulator/reset").param("runId", "run-1"))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -94,14 +91,7 @@ class OrderPlanningIntegrationTest {
 
     @Test
     void fullRestOrderQueueingPriorityPlanningAndContainerReleaseFlow() throws Exception {
-        // Acquisisce lo snapshot iniziale del simulatore nel coordinatore
-        String snapshotJson = mockMvc.perform(get("/api/simulator/snapshot"))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        mockMvc.perform(post("/api/coordinator/snapshots")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(snapshotJson))
-                .andExpect(status().isOk());
+        syncSnapshot();
 
         // Accoda 3 ordini: 2 su A (conflitto contenitore), 1 su B
         mockMvc.perform(post("/api/orders")
@@ -163,11 +153,18 @@ class OrderPlanningIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(2)));
 
-        // Completando M-O-urg-A, contenitore A + R1 + P1 si liberano e la pianificazione successiva assegna O-ord-A
+        mockMvc.perform(post("/api/orders/missions/M-O-urg-A/complete").param("runId", "run-1"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("MISSION_NOT_RETURNED"));
+
+        for (int tick = 0; tick < 15; tick++) {
+            advanceTick();
+        }
         mockMvc.perform(post("/api/orders/missions/M-O-urg-A/complete").param("runId", "run-1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"));
 
+        syncSnapshot();
         mockMvc.perform(post("/api/orders/plan")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(planReq)))
@@ -177,5 +174,76 @@ class OrderPlanningIntegrationTest {
                 .andExpect(jsonPath("$.newlyAssigned[0].robotId").value("R1"))
                 .andExpect(jsonPath("$.newlyAssigned[0].stationId").value("P1"))
                 .andExpect(jsonPath("$.remainingQueue", hasSize(0)));
+    }
+
+    @Test
+    void duplicateOrderForACompletesOneMissionWithOneDeliveryAndOneReturn() throws Exception {
+        syncSnapshot();
+        String payload = objectMapper.writeValueAsString(
+                new OrderRequest("run-1", "O-A", "A", OrderPriority.ORDINARY, 20L, 0L));
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isOk())
+                .andExpect(header().string(SimulatorController.IDEMPOTENT_REPLAY_HEADER, "true"));
+        mockMvc.perform(post("/api/orders/plan"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.newlyAssigned", hasSize(1)))
+                .andExpect(jsonPath("$.newlyAssigned[0].missionId").value("M-O-A"));
+
+        List<MissionStatus> phases = new ArrayList<>();
+        List<Long> pickingTicks = new ArrayList<>();
+        SnapshotDto snapshot = null;
+        MissionDto mission = onlyMission();
+        for (int tick = 0; tick < 15 && mission.status().isActive(); tick++) {
+            snapshot = advanceTick();
+            mission = onlyMission();
+            phases.add(mission.status());
+            var robot = snapshot.robotsById().get(mission.robotId());
+            if (mission.status() == MissionStatus.PICKING) {
+                pickingTicks.add(snapshot.tick());
+                assertThat(robot.status()).isEqualTo(RobotStatus.PICKING);
+                assertThat(robot.load()).isEqualTo("A");
+                assertThat(mission.events()).isEmpty();
+            }
+        }
+
+        assertThat(phases).containsSubsequence(MissionStatus.TO_DEPOT, MissionStatus.TO_STATION,
+                MissionStatus.PICKING, MissionStatus.RETURNING, MissionStatus.COMPLETED);
+        assertThat(pickingTicks).hasSize(2);
+        assertThat(mission.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(mission.events()).containsExactly(
+                new MissionEvent(MissionEventType.DELIVERY_CONFIRMED, pickingTicks.getFirst() + 2, new Cell(3, 1)),
+                new MissionEvent(MissionEventType.CONTAINER_RETURNED, snapshot.tick(), new Cell(1, 1)));
+        var robot = snapshot.robotsById().get(mission.robotId());
+        assertThat(robot.position().toCell()).isEqualTo(new Cell(1, 1));
+        assertThat(robot.load()).isNull();
+
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(payload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.order.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.mission.missionId").value("M-O-A"));
+        advanceTick();
+        assertThat(onlyMission()).isEqualTo(mission);
+    }
+
+    private void syncSnapshot() throws Exception {
+        byte[] snapshot = mockMvc.perform(get("/api/simulator/snapshot"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        mockMvc.perform(post("/api/coordinator/snapshots").contentType(MediaType.APPLICATION_JSON).content(snapshot))
+                .andExpect(status().isOk());
+    }
+
+    private SnapshotDto advanceTick() throws Exception {
+        byte[] response = mockMvc.perform(post("/api/simulator/tick"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        return objectMapper.readValue(response, SnapshotDto.class);
+    }
+
+    private MissionDto onlyMission() throws Exception {
+        byte[] response = mockMvc.perform(get("/api/orders/missions"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)))
+                .andReturn().getResponse().getContentAsByteArray();
+        return objectMapper.readValue(response, MissionDto[].class)[0];
     }
 }

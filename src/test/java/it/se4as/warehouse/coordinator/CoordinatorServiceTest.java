@@ -64,7 +64,7 @@ class CoordinatorServiceTest {
                 return stubCommandResult.get();
             }
         };
-        coordinatorService = new CoordinatorService(stubClient, new ProtocolValidator());
+        coordinatorService = new CoordinatorService(stubClient, new ProtocolValidator(), 2);
     }
 
     @Test
@@ -227,6 +227,23 @@ class CoordinatorServiceTest {
                 .extracting(ReconciliationDiscrepancy::type).containsExactly(DiscrepancyType.STATUS_MISMATCH);
         assertThat(coordinatorService.reconciliation("run-1", "cmd-chg").discrepancies())
                 .extracting(ReconciliationDiscrepancy::type).containsExactly(DiscrepancyType.ROBOT_MISSING);
+    }
+
+    @Test
+    void reconcilesServiceAfterPickingHasAlreadyFinished() {
+        PositionDto station = new PositionDto(3, 1);
+        coordinatorService.ingestSnapshot(snapshot("run-1", 1L, 1L, 2L,
+                new RobotTelemetryDto("R1", station, 25, RobotStatus.CARRYING, "A", null)));
+
+        CommandDto service = new CommandDto("run-1", "R1", "cmd-srv", 1L, 1L, CommandAction.START_SERVICE, "M-1", null);
+        CommandResultDto started = CommandResultDto.executed(service, 1L, "Picking");
+        coordinatorService.recordDispatchedCommand(service, started);
+
+        coordinatorService.ingestSnapshot(snapshot("run-1", 3L, 1L, 4L,
+                new RobotTelemetryDto("R1", station, 25, RobotStatus.CARRYING, "A", started)));
+
+        assertThat(coordinatorService.reconciliation("run-1", "cmd-srv").status())
+                .isEqualTo(ReconciliationStatus.CONFIRMED);
     }
 
     @Test

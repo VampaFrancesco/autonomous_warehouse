@@ -1,6 +1,7 @@
 package it.se4as.warehouse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.se4as.warehouse.components.Scenario;
 import it.se4as.warehouse.coordinator.CoordinatorService;
 import it.se4as.warehouse.coordinator.CoordinatorService.CommandDispatchResponseDto;
 import it.se4as.warehouse.coordinator.CoordinatorService.DiscrepancyType;
@@ -59,6 +60,9 @@ class WarehouseProtocolIntegrationTest {
 
     @Autowired
     private CoordinatorService coordinatorService;
+
+    @Autowired
+    private Scenario scenario;
 
     @BeforeEach
     void resetState() {
@@ -280,7 +284,8 @@ class WarehouseProtocolIntegrationTest {
         RestClient restClient = RestClient.builder().baseUrl("http://localhost:" + port).build();
         CoordinatorService remoteCoordinator = new CoordinatorService(
                 new RestSimulatorClient(restClient, objectMapper),
-                new ProtocolValidator()
+                new ProtocolValidator(),
+                scenario
         );
 
         SnapshotIngestionResponseDto initialSync = remoteCoordinator.syncFromSimulator();

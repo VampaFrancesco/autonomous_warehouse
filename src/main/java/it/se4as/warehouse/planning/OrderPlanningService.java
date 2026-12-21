@@ -17,6 +17,7 @@ import it.se4as.warehouse.orders.OrderModels.PlanResponse;
 import it.se4as.warehouse.planning.EnergyEstimator.EnergyEstimate;
 import it.se4as.warehouse.protocol.Protocol.CommandAction;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
+import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.PositionDto;
 import it.se4as.warehouse.protocol.Protocol.RobotStatus;
 import it.se4as.warehouse.protocol.Protocol.RobotTelemetryDto;
@@ -38,6 +39,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Function;
 
 @Service
 public class OrderPlanningService {
@@ -192,7 +194,7 @@ public class OrderPlanningService {
             Set<String> reservedContainers = new HashSet<>();
 
             for (MissionDto mission : state.missions.values()) {
-                if (mission.status() == MissionStatus.ASSIGNED) {
+                if (mission.status().isActive()) {
                     busyRobots.add(mission.robotId());
                     busyStations.add(mission.stationId());
                     reservedContainers.add(mission.containerId());
@@ -255,7 +257,8 @@ public class OrderPlanningService {
                         chosen.estimate().requiredEnergy(),
                         chosen.estimate().pickupPath(),
                         chosen.estimate().deliveryPath(),
-                        initialCommand
+                        initialCommand,
+                        List.of()
                 );
 
                 state.missions.put(missionId, mission);
@@ -277,28 +280,60 @@ public class OrderPlanningService {
         }
     }
 
+    public void advanceMissions(SnapshotDto snapshot, long simulatorPlanVersion,
+                                Function<CommandDto, CommandResultDto> execute) {
+        RunPlanningState state = runs.get(snapshot.runId());
+        if (state == null) {
+            return;
+        }
+
+        state.lock.writeLock().lock();
+        try {
+            Map<String, RobotTelemetryDto> robots = snapshot.robotsById();
+            long planVersion = Math.max(state.planVersion, simulatorPlanVersion);
+            for (var entry : state.missions.entrySet()) {
+                MissionDto mission = entry.getValue();
+                if (!mission.status().isActive()) {
+                    continue;
+                }
+
+                MissionDto updated = MissionExecution.advance(mission, robots.get(mission.robotId()),
+                        snapshot.tick(), planVersion, execute);
+                entry.setValue(updated);
+                if (updated.status() == MissionStatus.COMPLETED) {
+                    OrderDto order = state.orders.get(mission.orderId());
+                    state.orders.put(order.orderId(), order.withStatus(OrderStatus.COMPLETED, mission.missionId()));
+                }
+            }
+        } finally {
+            state.lock.writeLock().unlock();
+        }
+    }
+
     public MissionDto completeMission(String requestedRunId, String missionId) {
         String runId = resolveRunId(requestedRunId);
         RunPlanningState state = runs.get(runId);
         if (state == null) {
             throw ProtocolException.notFound("MISSION_NOT_FOUND", "Missione " + missionId + " non trovata nella run " + runId);
         }
-        state.lock.writeLock().lock();
+        state.lock.readLock().lock();
         try {
             MissionDto existing = state.missions.get(missionId);
             if (existing == null) {
                 throw ProtocolException.notFound("MISSION_NOT_FOUND", "Missione " + missionId + " non trovata nella run " + runId);
             }
-            MissionDto completed = existing.withStatus(MissionStatus.COMPLETED);
-            state.missions.put(missionId, completed);
-            OrderDto order = state.orders.get(existing.orderId());
-            if (order != null) {
-                state.orders.put(order.orderId(), order.withStatus(OrderStatus.COMPLETED, missionId));
+            if (existing.status() != MissionStatus.COMPLETED) {
+                throw ProtocolException.conflict("MISSION_NOT_RETURNED",
+                        "La missione " + missionId + " si completa al rientro del contenitore a deposito");
             }
-            return completed;
+            return existing;
         } finally {
-            state.lock.writeLock().unlock();
+            state.lock.readLock().unlock();
         }
+    }
+
+    public void clearRun(String runId) {
+        runs.remove(runId);
     }
 
     public void clearAll() {

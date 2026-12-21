@@ -1,6 +1,7 @@
 package it.se4as.warehouse.coordinator;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import it.se4as.warehouse.components.Scenario;
 import it.se4as.warehouse.protocol.Protocol.CommandAction;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
@@ -12,6 +13,7 @@ import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.protocol.ProtocolValidator.CommandValidation;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -27,11 +29,18 @@ public class CoordinatorService {
 
     private final SimulatorClient simulatorClient;
     private final ProtocolValidator validator;
+    private final int pickingTicks;
     private final ConcurrentHashMap<String, CoordinatorRunState> runs = new ConcurrentHashMap<>();
 
-    public CoordinatorService(SimulatorClient simulatorClient, ProtocolValidator validator) {
+    @Autowired
+    public CoordinatorService(SimulatorClient simulatorClient, ProtocolValidator validator, Scenario scenario) {
+        this(simulatorClient, validator, scenario.getPickingTicks());
+    }
+
+    CoordinatorService(SimulatorClient simulatorClient, ProtocolValidator validator, int pickingTicks) {
         this.simulatorClient = simulatorClient;
         this.validator = validator;
+        this.pickingTicks = pickingTicks;
     }
 
     public enum ReconciliationStatus {
@@ -190,6 +199,10 @@ public class CoordinatorService {
         runs.clear();
     }
 
+    public void clearRun(String runId) {
+        runs.remove(runId);
+    }
+
     private void validateCommandOrThrow(CommandDto command) {
         CommandValidation validation = validator.validateCommand(command);
         if (!validation.valid()) {
@@ -263,7 +276,7 @@ public class CoordinatorService {
         return declaredTick == null || snapshot.tick() >= declaredTick;
     }
 
-    private static ReconciliationReportDto reconcile(TrackedCommand tracked, SnapshotDto snapshot) {
+    private ReconciliationReportDto reconcile(TrackedCommand tracked, SnapshotDto snapshot) {
         CommandDto command = tracked.command;
         CommandResultDto declared = tracked.declaredResult;
         RobotTelemetryDto before = tracked.telemetryBeforeCommand;
@@ -278,7 +291,7 @@ public class CoordinatorService {
         } else if (declared.status() == CommandStatus.REJECTED) {
             verifyRejectedCommand(command, declared, before, observed, discrepancies);
         } else {
-            verifyExecutedOrAcceptedCommand(command, declared, before, observed, discrepancies);
+            verifyExecutedOrAcceptedCommand(command, declared, before, observed, snapshot.tick(), discrepancies);
         }
 
         tracked.status = discrepancies.isEmpty() ? ReconciliationStatus.CONFIRMED : ReconciliationStatus.DISCREPANCY;
@@ -326,11 +339,12 @@ public class CoordinatorService {
         }
     }
 
-    private static void verifyExecutedOrAcceptedCommand(CommandDto command,
-                                                        CommandResultDto declared,
-                                                        RobotTelemetryDto before,
-                                                        RobotTelemetryDto observed,
-                                                        List<ReconciliationDiscrepancy> discrepancies) {
+    private void verifyExecutedOrAcceptedCommand(CommandDto command,
+                                                  CommandResultDto declared,
+                                                  RobotTelemetryDto before,
+                                                  RobotTelemetryDto observed,
+                                                  long observedTick,
+                                                  List<ReconciliationDiscrepancy> discrepancies) {
         CommandResultDto lastResult = observed.lastResult();
         if (lastResult == null) {
             discrepancies.add(new ReconciliationDiscrepancy(
@@ -397,10 +411,13 @@ public class CoordinatorService {
                 }
             }
             case START_SERVICE -> {
-                if (observed.status() != RobotStatus.PICKING) {
+                long startedTick = declared.tick() != null ? declared.tick() : command.validTick();
+                RobotStatus expectedStatus = observedTick - startedTick >= pickingTicks
+                        ? RobotStatus.CARRYING : RobotStatus.PICKING;
+                if (observed.status() != expectedStatus) {
                     discrepancies.add(new ReconciliationDiscrepancy(
                             DiscrepancyType.STATUS_MISMATCH,
-                            "Atteso stato PICKING dopo START_SERVICE, osservato " + observed.status()
+                            "Atteso stato " + expectedStatus + " dopo START_SERVICE, osservato " + observed.status()
                     ));
                 }
             }

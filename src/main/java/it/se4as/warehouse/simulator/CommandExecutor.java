@@ -23,6 +23,9 @@ public interface CommandExecutor {
     private static CommandResultDto executeDefault(SimulationRunState state, CommandDto command) {
         MutableRobotState robot = state.robot(command.robotId());
         Scenario scenario = state.scenario();
+        if (robot.status() == RobotStatus.PICKING) {
+            return reject(state, command, "Servizio di picking ancora in corso");
+        }
 
         return switch (command.action()) {
             case MOVE -> {
@@ -56,16 +59,33 @@ public interface CommandExecutor {
                         .filter(depot -> depot.cell().equals(currentCell))
                         .map(Depot::container)
                         .findFirst()
-                        .orElse("LOAD-" + command.missionId());
+                        .orElse(null);
+                if (container == null || state.isContainerCarried(container)) {
+                    yield reject(state, command, "Nessun contenitore disponibile in questa cella di deposito");
+                }
                 robot.setLoad(container);
                 robot.setStatus(RobotStatus.CARRYING);
                 yield complete(robot, command, state.tick(), "Contenitore " + container + " caricato");
             }
             case START_SERVICE -> {
-                robot.setStatus(RobotStatus.PICKING);
+                Cell currentCell = robot.position().toCell();
+                boolean atStation = scenario.getStations().stream().anyMatch(station -> station.cell().equals(currentCell));
+                if (!atStation || robot.load() == null) {
+                    yield reject(state, command, "Il picking richiede un contenitore a una postazione");
+                }
+                if (state.isPickingAt(robot.position())) {
+                    yield reject(state, command, "Postazione di picking già occupata");
+                }
+                robot.startPicking(state.tick() + scenario.getPickingTicks());
                 yield complete(robot, command, state.tick(), "Servizio di picking avviato");
             }
             case RETURN_CONTAINER -> {
+                Cell currentCell = robot.position().toCell();
+                boolean atHomeDepot = scenario.getDepots().stream().anyMatch(depot ->
+                        depot.cell().equals(currentCell) && depot.container().equals(robot.load()));
+                if (!atHomeDepot) {
+                    yield reject(state, command, "Il contenitore va rilasciato nel proprio deposito");
+                }
                 robot.setLoad(null);
                 robot.setStatus(RobotStatus.IDLE);
                 yield complete(robot, command, state.tick(), "Contenitore rilasciato");
@@ -91,6 +111,10 @@ public interface CommandExecutor {
                 yield complete(robot, command, state.tick(), "Missione " + command.missionId() + " assegnata");
             }
         };
+    }
+
+    private static CommandResultDto reject(SimulationRunState state, CommandDto command, String message) {
+        return CommandResultDto.rejected(command, state.tick(), RejectionReason.EXECUTION_REJECTED, message);
     }
 
     private static CommandResultDto complete(MutableRobotState robot, CommandDto command, long tick, String message) {

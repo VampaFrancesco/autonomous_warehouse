@@ -28,8 +28,24 @@ public final class OrderModels {
 
     public enum MissionStatus {
         ASSIGNED,
+        TO_DEPOT,
+        TO_STATION,
+        PICKING,
+        RETURNING,
         COMPLETED,
-        CANCELLED
+        CANCELLED;
+
+        public boolean isActive() {
+            return this != COMPLETED && this != CANCELLED;
+        }
+    }
+
+    public enum MissionEventType {
+        DELIVERY_CONFIRMED,
+        CONTAINER_RETURNED
+    }
+
+    public record MissionEvent(MissionEventType type, long tick, Cell cell) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -75,18 +91,20 @@ public final class OrderModels {
             int estimatedTotalEnergy,
             List<Cell> pickupPath,
             List<Cell> deliveryPath,
-            CommandDto initialCommand
+            CommandDto initialCommand,
+            List<MissionEvent> events
     ) {
         public MissionDto {
             pickupPath = pickupPath == null ? List.of() : List.copyOf(pickupPath);
             deliveryPath = deliveryPath == null ? List.of() : List.copyOf(deliveryPath);
+            events = events == null ? List.of() : List.copyOf(events);
         }
 
-        public MissionDto withStatus(MissionStatus nextStatus) {
+        public MissionDto withProgress(MissionStatus nextStatus, List<MissionEvent> nextEvents) {
             return new MissionDto(
                     missionId, runId, orderId, containerId, robotId, stationId, depotId,
                     nextStatus, planVersion, assignedTick, estimatedDeliverySteps, estimatedTotalEnergy,
-                    pickupPath, deliveryPath, initialCommand
+                    pickupPath, deliveryPath, initialCommand, nextEvents
             );
         }
     }

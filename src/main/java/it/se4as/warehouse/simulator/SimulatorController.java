@@ -1,5 +1,7 @@
 package it.se4as.warehouse.simulator;
 
+import it.se4as.warehouse.coordinator.CoordinatorService;
+import it.se4as.warehouse.planning.OrderPlanningService;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.CommandStatus;
@@ -21,9 +23,14 @@ public class SimulatorController {
     public static final String IDEMPOTENT_REPLAY_HEADER = "X-Idempotent-Replay";
 
     private final SimulatorService simulatorService;
+    private final OrderPlanningService planningService;
+    private final CoordinatorService coordinatorService;
 
-    public SimulatorController(SimulatorService simulatorService) {
+    public SimulatorController(SimulatorService simulatorService, OrderPlanningService planningService,
+                               CoordinatorService coordinatorService) {
         this.simulatorService = simulatorService;
+        this.planningService = planningService;
+        this.coordinatorService = coordinatorService;
     }
 
     @GetMapping("/snapshot")
@@ -46,12 +53,15 @@ public class SimulatorController {
 
     @PostMapping("/tick")
     public SnapshotDto advanceTick() {
-        return simulatorService.advanceTick();
+        return simulatorService.advanceTick(planningService::advanceMissions);
     }
 
     @PostMapping("/reset")
     public SnapshotDto reset(@RequestParam(required = false) String runId) {
-        return simulatorService.reset(runId);
+        return simulatorService.reset(runId, resetRunId -> {
+            planningService.clearRun(resetRunId);
+            coordinatorService.clearRun(resetRunId);
+        });
     }
 
     private static HttpStatus resolveHttpStatus(CommandResultDto result) {
