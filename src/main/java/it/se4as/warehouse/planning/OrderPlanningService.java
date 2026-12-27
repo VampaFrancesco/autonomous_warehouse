@@ -15,9 +15,13 @@ import it.se4as.warehouse.orders.OrderModels.OrderSubmissionResponse;
 import it.se4as.warehouse.orders.OrderModels.PlanRequest;
 import it.se4as.warehouse.orders.OrderModels.PlanResponse;
 import it.se4as.warehouse.planning.EnergyEstimator.EnergyEstimate;
+import it.se4as.warehouse.planning.MissionExecution.StepProposal;
+import it.se4as.warehouse.planning.MovementArbitrator.ArbitratedCommand;
+import it.se4as.warehouse.planning.MovementArbitrator.ArbitrationResult;
 import it.se4as.warehouse.protocol.Protocol.CommandAction;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
+import it.se4as.warehouse.protocol.Protocol.CommandStatus;
 import it.se4as.warehouse.protocol.Protocol.PositionDto;
 import it.se4as.warehouse.protocol.Protocol.RobotStatus;
 import it.se4as.warehouse.protocol.Protocol.RobotTelemetryDto;
@@ -26,11 +30,13 @@ import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.routing.GridRouter.MapConstraints;
 import it.se4as.warehouse.simulator.SimulatorService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -53,22 +59,33 @@ public class OrderPlanningService {
     private final EnergyEstimator energyEstimator;
     private final CoordinatorService coordinatorService;
     private final ProtocolValidator protocolValidator;
+    private final MovementArbitrator movementArbitrator;
     private final ConcurrentHashMap<String, RunPlanningState> runs = new ConcurrentHashMap<>();
 
+    @Autowired
     public OrderPlanningService(Scenario scenario,
                                 EnergyEstimator energyEstimator,
                                 CoordinatorService coordinatorService,
-                                ProtocolValidator protocolValidator) {
+                                ProtocolValidator protocolValidator,
+                                MovementArbitrator movementArbitrator) {
         this.scenario = scenario;
         this.energyEstimator = energyEstimator;
         this.coordinatorService = coordinatorService;
         this.protocolValidator = protocolValidator;
+        this.movementArbitrator = movementArbitrator;
 
         Map<String, Depot> index = new LinkedHashMap<>();
         for (Depot depot : scenario.getDepots()) {
             index.put(depot.container(), depot);
         }
         this.depotsByContainer = Map.copyOf(index);
+    }
+
+    public OrderPlanningService(Scenario scenario,
+                                EnergyEstimator energyEstimator,
+                                CoordinatorService coordinatorService,
+                                ProtocolValidator protocolValidator) {
+        this(scenario, energyEstimator, coordinatorService, protocolValidator, new MovementArbitrator(scenario));
     }
 
     public OrderSubmissionResponse submitOrder(OrderRequest request) {
@@ -158,6 +175,49 @@ public class OrderPlanningService {
         }
     }
 
+    public Map<String, Integer> waitTicks(String requestedRunId) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.get(runId);
+        if (state == null) {
+            return Map.of();
+        }
+        state.lock.readLock().lock();
+        try {
+            return Map.copyOf(state.robotWaitTicks);
+        } finally {
+            state.lock.readLock().unlock();
+        }
+    }
+
+    public int waitTicks(String requestedRunId, String robotId) {
+        return waitTicks(requestedRunId).getOrDefault(robotId, 0);
+    }
+
+    public void setConstraints(String requestedRunId, MapConstraints constraints) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.computeIfAbsent(runId, id -> new RunPlanningState());
+        state.lock.writeLock().lock();
+        try {
+            state.constraints = constraints == null ? MapConstraints.NONE : constraints;
+        } finally {
+            state.lock.writeLock().unlock();
+        }
+    }
+
+    public MapConstraints constraints(String requestedRunId) {
+        String runId = resolveRunId(requestedRunId);
+        RunPlanningState state = runs.get(runId);
+        if (state == null) {
+            return MapConstraints.NONE;
+        }
+        state.lock.readLock().lock();
+        try {
+            return state.constraints;
+        } finally {
+            state.lock.readLock().unlock();
+        }
+    }
+
     public PlanResponse planForRun(PlanRequest request) {
         String runId = resolveRunId(request != null ? request.runId() : null);
         MapConstraints constraints = request != null ? request.toConstraints() : MapConstraints.NONE;
@@ -191,6 +251,7 @@ public class OrderPlanningService {
 
         state.lock.writeLock().lock();
         try {
+            state.constraints = effectiveConstraints;
             Set<String> busyRobots = new HashSet<>();
             Set<String> busyStations = new HashSet<>();
             Set<String> reservedContainers = new HashSet<>();
@@ -284,6 +345,11 @@ public class OrderPlanningService {
 
     public void advanceMissions(SnapshotDto snapshot, long simulatorPlanVersion,
                                 Function<CommandDto, CommandResultDto> execute) {
+        advanceMissions(snapshot, simulatorPlanVersion, null, execute);
+    }
+
+    public void advanceMissions(SnapshotDto snapshot, long simulatorPlanVersion, MapConstraints overrideConstraints,
+                                Function<CommandDto, CommandResultDto> execute) {
         RunPlanningState state = runs.get(snapshot.runId());
         if (state == null) {
             return;
@@ -297,22 +363,70 @@ public class OrderPlanningService {
             if (snapshot.tick() > state.executionTick) {
                 state.executionTick = snapshot.tick();
                 state.processedMissions.clear();
+                state.tickReservedCells.clear();
             }
+
+            MapConstraints effectiveConstraints = overrideConstraints != null ? overrideConstraints : state.constraints;
             Map<String, RobotTelemetryDto> robots = snapshot.robotsById();
             long planVersion = Math.max(state.planVersion, simulatorPlanVersion);
+
+            List<CommandDto> proposals = new ArrayList<>();
+            Map<String, StepProposal> proposalByRobot = new HashMap<>();
+
             for (var entry : state.missions.entrySet()) {
                 MissionDto mission = entry.getValue();
                 if (!mission.status().isActive() || state.processedMissions.contains(mission.missionId())) {
                     continue;
                 }
 
-                MissionDto updated = MissionExecution.advance(mission, robots.get(mission.robotId()),
-                        snapshot.tick(), planVersion, execute);
-                entry.setValue(updated);
+                StepProposal proposal = MissionExecution.prepareStep(
+                        mission, robots.get(mission.robotId()), snapshot.tick(), planVersion
+                );
+                if (proposal.command() == null) {
+                    entry.setValue(proposal.mission());
+                    state.processedMissions.add(mission.missionId());
+                } else {
+                    proposals.add(proposal.command());
+                    proposalByRobot.put(mission.robotId(), proposal);
+                }
+            }
+
+            if (proposals.isEmpty()) {
+                return;
+            }
+
+            ArbitrationResult arbitration = movementArbitrator.arbitrate(
+                    snapshot, proposals, state.robotWaitTicks, effectiveConstraints, state.tickReservedCells
+            );
+
+            for (ArbitratedCommand decision : arbitration.decisions()) {
+                StepProposal proposal = proposalByRobot.get(decision.robotId());
+                if (proposal == null) {
+                    continue;
+                }
+                CommandDto cmd = decision.resolvedCommand();
+                CommandResultDto result = execute.apply(cmd);
+
+                MissionDto mission = proposal.mission();
+                if (decision.convertedToWait()) {
+                    state.robotWaitTicks.merge(decision.robotId(), 1, Integer::sum);
+                } else if (result.status() == CommandStatus.EXECUTED) {
+                    state.robotWaitTicks.put(decision.robotId(), 0);
+                    if (cmd.action() == CommandAction.MOVE && cmd.destination() != null) {
+                        state.tickReservedCells.add(cmd.destination().toCell());
+                    }
+                    mission = MissionExecution.applyOutcome(mission, cmd, result, snapshot.tick(), proposal.currentCell());
+                } else if (cmd.action() == CommandAction.MOVE) {
+                    state.robotWaitTicks.merge(decision.robotId(), 1, Integer::sum);
+                }
+
+                state.missions.put(mission.missionId(), mission);
                 state.processedMissions.add(mission.missionId());
-                if (updated.status() == MissionStatus.COMPLETED) {
+                if (mission.status() == MissionStatus.COMPLETED) {
                     OrderDto order = state.orders.get(mission.orderId());
-                    state.orders.put(order.orderId(), order.withStatus(OrderStatus.COMPLETED, mission.missionId()));
+                    if (order != null) {
+                        state.orders.put(order.orderId(), order.withStatus(OrderStatus.COMPLETED, mission.missionId()));
+                    }
                 }
             }
         } finally {
@@ -484,6 +598,9 @@ public class OrderPlanningService {
         private final Map<String, OrderDto> orders = new LinkedHashMap<>();
         private final Map<String, MissionDto> missions = new LinkedHashMap<>();
         private final Set<String> processedMissions = new HashSet<>();
+        private final Map<String, Integer> robotWaitTicks = new LinkedHashMap<>();
+        private final Set<Cell> tickReservedCells = new HashSet<>();
+        private MapConstraints constraints = MapConstraints.NONE;
         private long planVersion = 0L;
         private long executionTick = -1L;
     }

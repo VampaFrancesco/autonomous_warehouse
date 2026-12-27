@@ -1,5 +1,7 @@
 package it.se4as.warehouse.simulator;
 
+import it.se4as.warehouse.components.Cell;
+import it.se4as.warehouse.components.Edge;
 import it.se4as.warehouse.components.Robot;
 import it.se4as.warehouse.components.Scenario;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
@@ -18,9 +20,13 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
@@ -107,6 +113,38 @@ public class SimulatorService {
         }
     }
 
+    public SnapshotDto setBlockedCells(Set<Cell> blockedCells) {
+        SimulationRunState run = activeRun();
+        run.writeLock().lock();
+        try {
+            run.setBlockedCells(blockedCells);
+            return run.toSnapshotDto();
+        } finally {
+            run.writeLock().unlock();
+        }
+    }
+
+    public Set<Cell> blockedCells() {
+        SimulationRunState run = activeRun();
+        run.readLock().lock();
+        try {
+            return run.blockedCells();
+        } finally {
+            run.readLock().unlock();
+        }
+    }
+
+    public SnapshotDto setBlockedEdges(Set<Edge> blockedEdges) {
+        SimulationRunState run = activeRun();
+        run.writeLock().lock();
+        try {
+            run.setDynamicBlockedEdges(blockedEdges);
+            return run.toSnapshotDto();
+        } finally {
+            run.writeLock().unlock();
+        }
+    }
+
     public SnapshotDto reset(String requestedRunId) {
         return reset(requestedRunId, runId -> {});
     }
@@ -143,6 +181,7 @@ public class SimulatorService {
 
         run.writeLock().lock();
         try {
+            // Idempotenza prima di qualsiasi controllo di conflitto o stato del tick
             CommandResultDto existing = run.findCommandResult(command.commandId());
             if (existing != null) {
                 return new CommandSubmissionOutcome(existing, true);
@@ -207,9 +246,20 @@ public class SimulatorService {
     public static final class SimulationRunState {
         private final String runId;
         private final Scenario scenario;
+        private final Set<Edge> staticBlockedEdges;
         private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
         private final Map<String, MutableRobotState> robots = new LinkedHashMap<>();
         private final ConcurrentHashMap<String, CommandResultDto> idempotencyStore = new ConcurrentHashMap<>();
+
+        private final Set<Cell> blockedCells = new HashSet<>();
+        private final Set<Edge> dynamicBlockedEdges = new HashSet<>();
+
+        private Map<String, Cell> tickStartPositions = Map.of();
+        private Map<Cell, String> tickStartOccupants = Map.of();
+        private final Map<Cell, String> reservedTargetCells = new HashMap<>();
+        private final Map<Edge, String> requestedMoves = new HashMap<>();
+        private final Map<Edge, String> executedMoves = new HashMap<>();
+        private final Set<String> movedRobotsThisTick = new HashSet<>();
 
         private long tick = 0L;
         private long mapVersion = 1L;
@@ -219,6 +269,7 @@ public class SimulatorService {
         SimulationRunState(String runId, Scenario scenario) {
             this.runId = runId;
             this.scenario = scenario;
+            this.staticBlockedEdges = expandUndirected(scenario.getBlockedEdges());
             for (Robot robot : scenario.getRobots()) {
                 this.robots.put(
                         robot.id(),
@@ -226,6 +277,7 @@ public class SimulatorService {
                                 scenario.getCapacity(), RobotStatus.IDLE)
                 );
             }
+            resetTickTracking();
         }
 
         public String runId() { return runId; }
@@ -235,6 +287,73 @@ public class SimulatorService {
         public long sequence() { return sequence; }
         public long latestPlanVersion() { return latestPlanVersion; }
         public MutableRobotState robot(String robotId) { return robots.get(robotId); }
+        public Map<String, Cell> tickStartPositions() { return tickStartPositions; }
+        public Set<Cell> blockedCells() { return Set.copyOf(blockedCells); }
+
+        boolean isBlockedCell(Cell cell) {
+            return blockedCells.contains(cell);
+        }
+
+        boolean isBlockedEdge(Cell from, Cell to) {
+            Edge step = new Edge(from, to);
+            return staticBlockedEdges.contains(step) || dynamicBlockedEdges.contains(step);
+        }
+
+        boolean isOccupiedAtTickStartByOther(String robotId, Cell cell) {
+            String occupant = tickStartOccupants.get(cell);
+            return occupant != null && !occupant.equals(robotId);
+        }
+
+        boolean isTargetReservedByOther(String robotId, Cell cell) {
+            String reserver = reservedTargetCells.get(cell);
+            return reserver != null && !reserver.equals(robotId);
+        }
+
+        boolean isOppositeMoveRequestedOrExecuted(String robotId, Cell from, Cell to) {
+            Edge opposite = new Edge(to, from);
+            String requestedBy = requestedMoves.get(opposite);
+            if (requestedBy != null && !requestedBy.equals(robotId)) {
+                return true;
+            }
+            String executedBy = executedMoves.get(opposite);
+            return executedBy != null && !executedBy.equals(robotId);
+        }
+
+        boolean hasMovedThisTick(String robotId) {
+            return movedRobotsThisTick.contains(robotId);
+        }
+
+        void recordMoveAttempt(String robotId, Cell from, Cell to) {
+            requestedMoves.putIfAbsent(new Edge(from, to), robotId);
+        }
+
+        void recordExecutedMove(String robotId, Cell from, Cell to) {
+            Edge move = new Edge(from, to);
+            requestedMoves.put(move, robotId);
+            executedMoves.put(move, robotId);
+            reservedTargetCells.put(to, robotId);
+            movedRobotsThisTick.add(robotId);
+        }
+
+        void setBlockedCells(Set<Cell> cells) {
+            Set<Cell> next = cells == null ? Set.of() : Set.copyOf(cells);
+            if (!blockedCells.equals(next)) {
+                blockedCells.clear();
+                blockedCells.addAll(next);
+                mapVersion++;
+                sequence++;
+            }
+        }
+
+        void setDynamicBlockedEdges(Set<Edge> edges) {
+            Set<Edge> next = edges == null ? Set.of() : expandUndirected(edges);
+            if (!dynamicBlockedEdges.equals(next)) {
+                dynamicBlockedEdges.clear();
+                dynamicBlockedEdges.addAll(next);
+                mapVersion++;
+                sequence++;
+            }
+        }
 
         boolean isContainerCarried(String container) {
             return robots.values().stream().anyMatch(robot -> container.equals(robot.load()));
@@ -260,6 +379,23 @@ public class SimulatorService {
             for (MutableRobotState robot : robots.values()) {
                 robot.finishPicking(tick);
             }
+            resetTickTracking();
+        }
+
+        private void resetTickTracking() {
+            Map<String, Cell> positions = new LinkedHashMap<>();
+            Map<Cell, String> occupants = new HashMap<>();
+            for (MutableRobotState robot : robots.values()) {
+                Cell cell = robot.position().toCell();
+                positions.put(robot.robotId(), cell);
+                occupants.put(cell, robot.robotId());
+            }
+            this.tickStartPositions = Collections.unmodifiableMap(positions);
+            this.tickStartOccupants = Collections.unmodifiableMap(occupants);
+            this.reservedTargetCells.clear();
+            this.requestedMoves.clear();
+            this.executedMoves.clear();
+            this.movedRobotsThisTick.clear();
         }
 
         CommandResultDto findCommandResult(String commandId) {
@@ -276,6 +412,17 @@ public class SimulatorService {
                 telemetry.add(robot.toTelemetryDto());
             }
             return new SnapshotDto(runId, tick, mapVersion, sequence, telemetry);
+        }
+
+        private static Set<Edge> expandUndirected(Iterable<Edge> edges) {
+            Set<Edge> expanded = new HashSet<>();
+            for (Edge edge : edges) {
+                if (edge != null && edge.first() != null && edge.second() != null) {
+                    expanded.add(edge);
+                    expanded.add(new Edge(edge.second(), edge.first()));
+                }
+            }
+            return Set.copyOf(expanded);
         }
     }
 

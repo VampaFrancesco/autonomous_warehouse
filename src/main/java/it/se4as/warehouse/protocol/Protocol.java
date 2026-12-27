@@ -70,6 +70,12 @@ public final class Protocol {
         EXPIRED_TICK(false),
         TICK_MISMATCH(false),
         STALE_PLAN_VERSION(false),
+        NON_ADJACENT_MOVE(false),
+        FORBIDDEN_CELL(false),
+        BLOCKED_EDGE(false),
+        CELL_SWAP(false),
+        CELL_OCCUPIED(false),
+        DOUBLE_ENTRY(false),
         EXECUTION_REJECTED(false);
 
         private final boolean badRequest;

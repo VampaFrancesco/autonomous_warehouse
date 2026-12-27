@@ -24,35 +24,15 @@ public interface CommandExecutor {
         MutableRobotState robot = state.robot(command.robotId());
         Scenario scenario = state.scenario();
         if (robot.status() == RobotStatus.PICKING) {
-            return reject(state, command, "Servizio di picking ancora in corso");
+            return reject(state, command, RejectionReason.EXECUTION_REJECTED, "Servizio di picking ancora in corso");
         }
 
         return switch (command.action()) {
-            case MOVE -> {
-                PositionDto dest = command.destination();
-                if (!scenario.contains(dest.x(), dest.y())) {
-                    yield CommandResultDto.rejected(
-                            command, state.tick(), RejectionReason.INVALID_DESTINATION,
-                            "Destinazione fuori dalla griglia dello scenario: " + dest
-                    );
-                }
-                if (robot.energy() < scenario.getCostPerStep()) {
-                    yield CommandResultDto.rejected(
-                            command, state.tick(), RejectionReason.EXECUTION_REJECTED,
-                            "Energia insufficiente per eseguire MOVE"
-                    );
-                }
-                robot.setPosition(dest);
-                robot.setEnergy(robot.energy() - scenario.getCostPerStep());
-                robot.setStatus(robot.load() != null ? RobotStatus.CARRYING : RobotStatus.MOVING);
-                yield complete(robot, command, state.tick(), "Robot spostato a " + dest);
-            }
+            case MOVE -> executeMove(state, scenario, robot, command);
             case PICK -> {
                 if (robot.load() != null) {
-                    yield CommandResultDto.rejected(
-                            command, state.tick(), RejectionReason.EXECUTION_REJECTED,
-                            "Il robot trasporta già il contenitore " + robot.load()
-                    );
+                    yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                            "Il robot trasporta già il contenitore " + robot.load());
                 }
                 Cell currentCell = robot.position().toCell();
                 String container = scenario.getDepots().stream()
@@ -61,7 +41,8 @@ public interface CommandExecutor {
                         .findFirst()
                         .orElse(null);
                 if (container == null || state.isContainerCarried(container)) {
-                    yield reject(state, command, "Nessun contenitore disponibile in questa cella di deposito");
+                    yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                            "Nessun contenitore disponibile in questa cella di deposito");
                 }
                 robot.setLoad(container);
                 robot.setStatus(RobotStatus.CARRYING);
@@ -71,10 +52,12 @@ public interface CommandExecutor {
                 Cell currentCell = robot.position().toCell();
                 boolean atStation = scenario.getStations().stream().anyMatch(station -> station.cell().equals(currentCell));
                 if (!atStation || robot.load() == null) {
-                    yield reject(state, command, "Il picking richiede un contenitore a una postazione");
+                    yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                            "Il picking richiede un contenitore a una postazione");
                 }
                 if (state.isPickingAt(robot.position())) {
-                    yield reject(state, command, "Postazione di picking già occupata");
+                    yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                            "Postazione di picking già occupata");
                 }
                 robot.startPicking(state.tick() + scenario.getPickingTicks());
                 yield complete(robot, command, state.tick(), "Servizio di picking avviato");
@@ -84,7 +67,8 @@ public interface CommandExecutor {
                 boolean atHomeDepot = scenario.getDepots().stream().anyMatch(depot ->
                         depot.cell().equals(currentCell) && depot.container().equals(robot.load()));
                 if (!atHomeDepot) {
-                    yield reject(state, command, "Il contenitore va rilasciato nel proprio deposito");
+                    yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                            "Il contenitore va rilasciato nel proprio deposito");
                 }
                 robot.setLoad(null);
                 robot.setStatus(RobotStatus.IDLE);
@@ -102,10 +86,8 @@ public interface CommandExecutor {
             case ASSIGN_MISSION -> {
                 PositionDto dest = command.destination();
                 if (!scenario.contains(dest.x(), dest.y())) {
-                    yield CommandResultDto.rejected(
-                            command, state.tick(), RejectionReason.INVALID_DESTINATION,
-                            "Destinazione missione fuori dalla griglia dello scenario: " + dest
-                    );
+                    yield reject(state, command, RejectionReason.INVALID_DESTINATION,
+                            "Destinazione missione fuori dalla griglia dello scenario: " + dest);
                 }
                 robot.setStatus(robot.load() != null ? RobotStatus.CARRYING : RobotStatus.IDLE);
                 yield complete(robot, command, state.tick(), "Missione " + command.missionId() + " assegnata");
@@ -113,8 +95,69 @@ public interface CommandExecutor {
         };
     }
 
-    private static CommandResultDto reject(SimulationRunState state, CommandDto command, String message) {
-        return CommandResultDto.rejected(command, state.tick(), RejectionReason.EXECUTION_REJECTED, message);
+    private static CommandResultDto executeMove(SimulationRunState state,
+                                                Scenario scenario,
+                                                MutableRobotState robot,
+                                                CommandDto command) {
+        PositionDto destDto = command.destination();
+        if (!scenario.contains(destDto.x(), destDto.y())) {
+            return reject(state, command, RejectionReason.INVALID_DESTINATION,
+                    "Destinazione fuori dalla griglia dello scenario: " + destDto);
+        }
+
+        Cell from = robot.position().toCell();
+        Cell to = destDto.toCell();
+        long manhattan = Math.abs((long) from.x() - to.x()) + Math.abs((long) from.y() - to.y());
+        if (manhattan != 1L) {
+            return reject(state, command, RejectionReason.NON_ADJACENT_MOVE,
+                    "Mossa non adiacente da " + from + " a " + to);
+        }
+        if (state.isBlockedCell(to)) {
+            return reject(state, command, RejectionReason.FORBIDDEN_CELL,
+                    "Cella interdetta/chiusa: " + to);
+        }
+        if (state.isBlockedEdge(from, to)) {
+            return reject(state, command, RejectionReason.BLOCKED_EDGE,
+                    "Arco bloccato tra " + from + " e " + to);
+        }
+        if (state.hasMovedThisTick(robot.robotId())) {
+            return reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                    "Il robot " + robot.robotId() + " ha già eseguito un movimento in questo tick");
+        }
+
+        // Controllo scambio opposto prima di CELL_OCCUPIED per segnalare esplicitamente CELL_SWAP
+        if (state.isOppositeMoveRequestedOrExecuted(robot.robotId(), from, to)) {
+            state.recordMoveAttempt(robot.robotId(), from, to);
+            return reject(state, command, RejectionReason.CELL_SWAP,
+                    "Scambio opposto vietato tra " + from + " e " + to);
+        }
+        if (state.isOccupiedAtTickStartByOther(robot.robotId(), to)) {
+            state.recordMoveAttempt(robot.robotId(), from, to);
+            return reject(state, command, RejectionReason.CELL_OCCUPIED,
+                    "Cella " + to + " occupata a inizio tick da un altro robot");
+        }
+        if (state.isTargetReservedByOther(robot.robotId(), to)) {
+            state.recordMoveAttempt(robot.robotId(), from, to);
+            return reject(state, command, RejectionReason.DOUBLE_ENTRY,
+                    "Doppio ingresso vietato nella cella " + to + " nello stesso tick");
+        }
+        if (robot.energy() < scenario.getCostPerStep()) {
+            return reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                    "Energia insufficiente per eseguire MOVE");
+        }
+
+        state.recordExecutedMove(robot.robotId(), from, to);
+        robot.setPosition(destDto);
+        robot.setEnergy(robot.energy() - scenario.getCostPerStep());
+        robot.setStatus(robot.load() != null ? RobotStatus.CARRYING : RobotStatus.MOVING);
+        return complete(robot, command, state.tick(), "Robot spostato a " + destDto);
+    }
+
+    private static CommandResultDto reject(SimulationRunState state,
+                                           CommandDto command,
+                                           RejectionReason reason,
+                                           String message) {
+        return CommandResultDto.rejected(command, state.tick(), reason, message);
     }
 
     private static CommandResultDto complete(MutableRobotState robot, CommandDto command, long tick, String message) {

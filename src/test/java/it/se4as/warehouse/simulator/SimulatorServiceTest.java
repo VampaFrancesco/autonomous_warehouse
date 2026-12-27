@@ -207,24 +207,48 @@ class SimulatorServiceTest {
 
     @Test
     void stationServesOneContainerAtATimeForTwoTicks() {
-        execute("R1", "to-a", CommandAction.MOVE, new PositionDto(1, 1));
-        execute("R1", "pick-a", CommandAction.PICK, null);
-        execute("R2", "to-b", CommandAction.MOVE, new PositionDto(1, 0));
-        execute("R2", "pick-b", CommandAction.PICK, null);
-        execute("R1", "r1-to-station", CommandAction.MOVE, new PositionDto(3, 1));
-        execute("R2", "r2-to-station", CommandAction.MOVE, new PositionDto(3, 1));
+        // Tick 0: R1 (0,1)->(1,1), R2 (0,0)->(1,0)
+        assertThat(execute("R1", "to-a", CommandAction.MOVE, new PositionDto(1, 1)).status()).isEqualTo(CommandStatus.EXECUTED);
+        assertThat(execute("R2", "to-b", CommandAction.MOVE, new PositionDto(1, 0)).status()).isEqualTo(CommandStatus.EXECUTED);
+        simulatorService.advanceTick();
 
+        // Tick 1: PICK ai depositi
+        assertThat(execute("R1", "pick-a", CommandAction.PICK, null).status()).isEqualTo(CommandStatus.EXECUTED);
+        assertThat(execute("R2", "pick-b", CommandAction.PICK, null).status()).isEqualTo(CommandStatus.EXECUTED);
+        simulatorService.advanceTick();
+
+        // Tick 2-3: avvicinamento a P1 (3,1) con passi adiacenti (R1 arriva su (3,1), R2 attende adiacente su (3,0))
+        assertThat(execute("R1", "r1-step1", CommandAction.MOVE, new PositionDto(2, 1)).status()).isEqualTo(CommandStatus.EXECUTED);
+        assertThat(execute("R2", "r2-step1", CommandAction.MOVE, new PositionDto(2, 0)).status()).isEqualTo(CommandStatus.EXECUTED);
+        simulatorService.advanceTick();
+        assertThat(execute("R1", "r1-to-station", CommandAction.MOVE, new PositionDto(3, 1)).status()).isEqualTo(CommandStatus.EXECUTED);
+        assertThat(execute("R2", "r2-near-station", CommandAction.MOVE, new PositionDto(3, 0)).status()).isEqualTo(CommandStatus.EXECUTED);
+        simulatorService.advanceTick();
+
+        // Tick 4: R1 avvia picking (2 tick); R2 non può entrare nella postazione occupata, R1 non può lasciare prima
         assertThat(execute("R1", "start-a", CommandAction.START_SERVICE, null).status())
                 .isEqualTo(CommandStatus.EXECUTED);
-        assertThat(execute("R2", "start-b-busy", CommandAction.START_SERVICE, null).status())
-                .isEqualTo(CommandStatus.REJECTED);
+        assertThat(execute("R2", "r2-enter-busy", CommandAction.MOVE, new PositionDto(3, 1)).rejectionReason())
+                .isEqualTo(RejectionReason.CELL_OCCUPIED);
         assertThat(execute("R1", "leave-early", CommandAction.MOVE, new PositionDto(2, 1)).status())
                 .isEqualTo(CommandStatus.REJECTED);
 
+        // Tick 5 -> ancora PICKING; Tick 6 -> fine picking (CARRYING)
         assertThat(simulatorService.advanceTick().robotsById().get("R1").status()).isEqualTo(RobotStatus.PICKING);
         assertThat(simulatorService.advanceTick().robotsById().get("R1").status()).isEqualTo(RobotStatus.CARRYING);
         assertThat(execute("R1", "return-at-station", CommandAction.RETURN_CONTAINER, null).status())
                 .isEqualTo(CommandStatus.REJECTED);
+
+        // R1 lascia P1 al tick 6, ma P1 resta indisponibile per R2 nello stesso tick (occupata a inizio tick)
+        assertThat(execute("R1", "r1-leave", CommandAction.MOVE, new PositionDto(2, 1)).status())
+                .isEqualTo(CommandStatus.EXECUTED);
+        assertThat(execute("R2", "r2-same-tick", CommandAction.MOVE, new PositionDto(3, 1)).rejectionReason())
+                .isEqualTo(RejectionReason.CELL_OCCUPIED);
+
+        // Tick 7: R2 entra su P1 (ora libera) e avvia il servizio
+        simulatorService.advanceTick();
+        assertThat(execute("R2", "r2-enter-free", CommandAction.MOVE, new PositionDto(3, 1)).status())
+                .isEqualTo(CommandStatus.EXECUTED);
         assertThat(execute("R2", "start-b-free", CommandAction.START_SERVICE, null).status())
                 .isEqualTo(CommandStatus.EXECUTED);
     }
