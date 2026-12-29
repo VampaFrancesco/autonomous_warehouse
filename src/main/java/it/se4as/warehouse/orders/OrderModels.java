@@ -32,6 +32,7 @@ public final class OrderModels {
         TO_STATION,
         PICKING,
         RETURNING,
+        SUSPENDED,
         COMPLETED,
         CANCELLED;
 
@@ -92,19 +93,41 @@ public final class OrderModels {
             List<Cell> pickupPath,
             List<Cell> deliveryPath,
             CommandDto initialCommand,
-            List<MissionEvent> events
+            List<MissionEvent> events,
+            List<Cell> returnPath
     ) {
         public MissionDto {
             pickupPath = pickupPath == null ? List.of() : List.copyOf(pickupPath);
             deliveryPath = deliveryPath == null ? List.of() : List.copyOf(deliveryPath);
             events = events == null ? List.of() : List.copyOf(events);
+            // Il rientro conserva il deposito come destinazione anche dopo una deviazione in consegna.
+            returnPath = returnPath == null ? deliveryPath.reversed() : List.copyOf(returnPath);
+        }
+
+        public MissionDto(String missionId, String runId, String orderId, String containerId, String robotId,
+                          String stationId, String depotId, MissionStatus status, long planVersion, long assignedTick,
+                          int estimatedDeliverySteps, int estimatedTotalEnergy, List<Cell> pickupPath,
+                          List<Cell> deliveryPath, CommandDto initialCommand, List<MissionEvent> events) {
+            this(missionId, runId, orderId, containerId, robotId, stationId, depotId, status, planVersion,
+                    assignedTick, estimatedDeliverySteps, estimatedTotalEnergy, pickupPath, deliveryPath,
+                    initialCommand, events, null);
         }
 
         public MissionDto withProgress(MissionStatus nextStatus, List<MissionEvent> nextEvents) {
             return new MissionDto(
                     missionId, runId, orderId, containerId, robotId, stationId, depotId,
                     nextStatus, planVersion, assignedTick, estimatedDeliverySteps, estimatedTotalEnergy,
-                    pickupPath, deliveryPath, initialCommand, nextEvents
+                    pickupPath, deliveryPath, initialCommand, nextEvents, returnPath
+            );
+        }
+
+        public MissionDto withPathForCurrentPhase(List<Cell> path) {
+            return new MissionDto(
+                    missionId, runId, orderId, containerId, robotId, stationId, depotId, status,
+                    planVersion, assignedTick, estimatedDeliverySteps, estimatedTotalEnergy,
+                    status == MissionStatus.ASSIGNED || status == MissionStatus.TO_DEPOT ? path : pickupPath,
+                    status == MissionStatus.TO_STATION ? path : deliveryPath, initialCommand, events,
+                    status == MissionStatus.RETURNING ? path : returnPath
             );
         }
     }

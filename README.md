@@ -34,6 +34,18 @@ curl -fsS "$warehouse_url/api/orders/missions"
 
 Il risultato atteso è una missione `COMPLETED` con un evento `DELIVERY_CONFIRMED` e un evento `CONTAINER_RETURNED`. Un nuovo reset azzera la run di prova. Per fermare i container, usa `docker compose down`.
 
+### Programmare un guasto
+
+Con Compose, invia gli eventi a `POST /api/coordinator/events`. In locale, con un solo processo Spring, usa `POST /api/simulator/events` e avanza il tempo con `POST /api/simulator/tick`.
+
+```sh
+curl -fsS -X POST 'http://localhost:8080/api/coordinator/events' \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"CELL_CLOSURE","tick":3,"cell":{"x":2,"y":1}}'
+```
+
+Il tick deve essere futuro. `STATION_CLOSURE` richiede `stationId`. `BATTERY_CHANGE` richiede `robotId` e `energy`. `TELEMETRY_LOSS` e `TELEMETRY_RESTORE` richiedono `robotId`. Il simulatore applica gli eventi prima dei comandi del tick e un reset azzera il calendario.
+
 ## Avvio locale e scenario alternativo
 
 Con Java 21 e Maven, `mvn spring-boot:run` carica lo [scenario demo](src/main/resources/scenario.json). Per provare un altro layout con lo stesso formato, dalla radice del progetto esegui il comando seguente.

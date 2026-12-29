@@ -3,6 +3,7 @@ package it.se4as.warehouse.coordinator;
 import it.se4as.warehouse.planning.OrderPlanningService;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.RobotTelemetryDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
@@ -43,6 +44,10 @@ public class CoordinatedSimulation {
         coordinator.ingestTickSnapshot(updated);
         pendingTick = null;
         return updated;
+    }
+
+    public synchronized void scheduleEvent(SimulationEventDto event) {
+        simulator.scheduleEvent(event);
     }
 
     public synchronized SnapshotDto reset(String runId) {

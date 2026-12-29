@@ -24,6 +24,15 @@ final class MissionExecution {
     record StepProposal(MissionDto mission, CommandDto command, Cell currentCell) {
     }
 
+    static List<Cell> currentPath(MissionDto mission) {
+        return switch (mission.status()) {
+            case ASSIGNED, TO_DEPOT -> mission.pickupPath();
+            case TO_STATION -> mission.deliveryPath();
+            case RETURNING -> mission.returnPath();
+            default -> List.of();
+        };
+    }
+
     static StepProposal prepareStep(MissionDto mission, RobotTelemetryDto robot, long tick, long planVersion) {
         if (robot == null || robot.status() == RobotStatus.ERROR) {
             return new StepProposal(mission, null, null);
@@ -41,22 +50,18 @@ final class MissionExecution {
             return new StepProposal(mission, null, currentCell);
         }
 
-        List<Cell> path;
         CommandAction actionAtDestination;
         switch (mission.status()) {
             case ASSIGNED, TO_DEPOT -> {
                 if (robot.load() != null) {
                     return new StepProposal(mission, null, currentCell);
                 }
-                path = mission.pickupPath();
                 actionAtDestination = CommandAction.PICK;
             }
             case TO_STATION -> {
-                path = mission.deliveryPath();
                 actionAtDestination = CommandAction.START_SERVICE;
             }
             case RETURNING -> {
-                path = mission.deliveryPath().reversed();
                 actionAtDestination = CommandAction.RETURN_CONTAINER;
             }
             default -> {
@@ -64,6 +69,7 @@ final class MissionExecution {
             }
         }
 
+        List<Cell> path = currentPath(mission);
         int currentStep = path.indexOf(currentCell);
         if (currentStep < 0 || (actionAtDestination != CommandAction.PICK && !hasContainer)) {
             return new StepProposal(mission, null, currentCell);
@@ -71,11 +77,17 @@ final class MissionExecution {
 
         boolean atDestination = currentStep == path.size() - 1;
         CommandAction action = atDestination ? actionAtDestination : CommandAction.MOVE;
-        PositionDto destination = atDestination ? null : PositionDto.fromCell(path.get(currentStep + 1));
+        Cell destination = atDestination ? null : path.get(currentStep + 1);
+        return travelStep(mission, tick, planVersion, currentCell, action, destination);
+    }
+
+    static StepProposal travelStep(MissionDto mission, long tick, long planVersion, Cell currentCell,
+                                   CommandAction action, Cell destination) {
         CommandDto command = new CommandDto(
                 mission.runId(), mission.robotId(),
                 "cmd-mission-" + mission.missionId() + "-" + tick,
-                planVersion, tick, action, mission.missionId(), destination
+                planVersion, tick, action, mission.missionId(),
+                destination == null ? null : PositionDto.fromCell(destination)
         );
         return new StepProposal(mission, command, currentCell);
     }

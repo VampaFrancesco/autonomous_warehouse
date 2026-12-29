@@ -3,14 +3,10 @@ package it.se4as.warehouse.protocol;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import it.se4as.warehouse.components.Cell;
+import it.se4as.warehouse.components.Edge;
 
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 
 public final class Protocol {
 
@@ -165,16 +161,55 @@ public final class Protocol {
     ) {
     }
 
+    public enum SimulationEventType {
+        CELL_CLOSURE,
+        STATION_CLOSURE,
+        BATTERY_CHANGE,
+        TELEMETRY_LOSS,
+        TELEMETRY_RESTORE
+    }
+
+    public record SimulationEventDto(
+            SimulationEventType type,
+            Long tick,
+            Cell cell,
+            String stationId,
+            String robotId,
+            Integer energy
+    ) {
+    }
+
     public record SnapshotDto(
             String runId,
             Long tick,
             Long mapVersion,
             Long sequence,
-            List<RobotTelemetryDto> robots
+            List<RobotTelemetryDto> robots,
+            Set<Cell> blockedCells,
+            Set<String> unavailableStations,
+            Set<Edge> blockedEdges,
+            Map<String, Cell> unavailableRobotPositions
     ) {
 
         public SnapshotDto {
             robots = robots == null ? null : Collections.unmodifiableList(new ArrayList<>(robots));
+            blockedCells = blockedCells == null ? Set.of() : Set.copyOf(blockedCells);
+            unavailableStations = unavailableStations == null
+                    ? Set.of()
+                    : Set.copyOf(unavailableStations);
+            blockedEdges = blockedEdges == null ? Set.of() : Set.copyOf(blockedEdges);
+            unavailableRobotPositions = unavailableRobotPositions == null
+                    ? Map.of() : Map.copyOf(unavailableRobotPositions);
+        }
+
+        public SnapshotDto(String runId, Long tick, Long mapVersion, Long sequence,
+                           List<RobotTelemetryDto> robots) {
+            this(runId, tick, mapVersion, sequence, robots, Set.of(), Set.of());
+        }
+
+        public SnapshotDto(String runId, Long tick, Long mapVersion, Long sequence,
+                           List<RobotTelemetryDto> robots, Set<Cell> blockedCells, Set<String> unavailableStations) {
+            this(runId, tick, mapVersion, sequence, robots, blockedCells, unavailableStations, Set.of(), Map.of());
         }
 
         @JsonIgnore

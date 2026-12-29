@@ -11,6 +11,8 @@ import it.se4as.warehouse.protocol.Protocol.PositionDto;
 import it.se4as.warehouse.protocol.Protocol.RejectionReason;
 import it.se4as.warehouse.protocol.Protocol.RobotStatus;
 import it.se4as.warehouse.protocol.Protocol.RobotTelemetryDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventType;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.protocol.ProtocolValidator.CommandValidation;
@@ -195,6 +197,49 @@ public class SimulatorService {
         }
     }
 
+    public void scheduleCellClosure(long atTick, Cell cell) {
+        scheduleEvent(new SimulationEventDto(SimulationEventType.CELL_CLOSURE, atTick, cell, null, null, null));
+    }
+
+    public void scheduleStationClosure(long atTick, String stationId) {
+        scheduleEvent(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, atTick, null, stationId, null, null));
+    }
+
+    public synchronized void scheduleEvent(SimulationEventDto event) {
+        SimulationRunState run = activeRun();
+        run.writeLock().lock();
+        try {
+            if (event == null || event.type() == null || event.tick() == null || event.tick() <= run.tick()) {
+                throw new IllegalArgumentException("Specificare il tipo di evento e un tick futuro");
+            }
+            switch (event.type()) {
+                case CELL_CLOSURE -> {
+                    Cell cell = event.cell();
+                    if (cell == null || !scenario.contains(cell.x(), cell.y())) {
+                        throw new IllegalArgumentException("La cella da chiudere deve essere nella griglia");
+                    }
+                }
+                case STATION_CLOSURE -> {
+                    if (scenario.getStations().stream().noneMatch(station -> station.id().equals(event.stationId()))) {
+                        throw new IllegalArgumentException("Postazione sconosciuta: " + event.stationId());
+                    }
+                }
+                case BATTERY_CHANGE, TELEMETRY_LOSS, TELEMETRY_RESTORE -> {
+                    if (run.robot(event.robotId()) == null) {
+                        throw new IllegalArgumentException("Robot sconosciuto: " + event.robotId());
+                    }
+                    if (event.type() == SimulationEventType.BATTERY_CHANGE
+                            && (event.energy() == null || event.energy() < 0 || event.energy() > scenario.getCapacity())) {
+                        throw new IllegalArgumentException("L'energia deve essere compresa tra zero e la capacità del robot");
+                    }
+                }
+            }
+            run.scheduledEvents.computeIfAbsent(event.tick(), ignored -> new ArrayList<>()).add(event);
+        } finally {
+            run.writeLock().unlock();
+        }
+    }
+
     private CommandResultDto evaluateAndExecute(SimulationRunState run, CommandDto command) {
         if (run.robot(command.robotId()) == null) {
             return CommandResultDto.rejected(
@@ -221,6 +266,10 @@ public class SimulatorService {
                     "Versione del piano superata: planVersion=" + command.planVersion()
                             + ", latestPlanVersion=" + run.latestPlanVersion()
             );
+        }
+        if (run.unavailableTelemetry.contains(command.robotId())) {
+            return CommandResultDto.rejected(command, run.tick(), RejectionReason.EXECUTION_REJECTED,
+                    "Telemetria del robot indisponibile");
         }
 
         CommandResultDto result = commandExecutor.execute(run, command);
@@ -260,6 +309,9 @@ public class SimulatorService {
         private final Map<Edge, String> requestedMoves = new HashMap<>();
         private final Map<Edge, String> executedMoves = new HashMap<>();
         private final Set<String> movedRobotsThisTick = new HashSet<>();
+        private final Map<Long, List<SimulationEventDto>> scheduledEvents = new HashMap<>();
+        private final Set<String> unavailableStations = new HashSet<>();
+        private final Set<String> unavailableTelemetry = new HashSet<>();
 
         private long tick = 0L;
         private long mapVersion = 1L;
@@ -292,6 +344,10 @@ public class SimulatorService {
 
         boolean isBlockedCell(Cell cell) {
             return blockedCells.contains(cell);
+        }
+
+        boolean isStationUnavailable(String stationId) {
+            return unavailableStations.contains(stationId);
         }
 
         boolean isBlockedEdge(Cell from, Cell to) {
@@ -376,10 +432,35 @@ public class SimulatorService {
         void advanceTick() {
             this.tick++;
             this.sequence++;
+            // Il planner deve decidere sulle condizioni aggiornate del tick.
+            applyScheduledEvents();
             for (MutableRobotState robot : robots.values()) {
                 robot.finishPicking(tick);
             }
             resetTickTracking();
+        }
+
+        private void applyScheduledEvents() {
+            List<SimulationEventDto> events = scheduledEvents.remove(tick);
+            if (events == null) {
+                return;
+            }
+            Set<Cell> cells = new HashSet<>(blockedCells);
+            Set<String> stations = new HashSet<>(unavailableStations);
+            for (SimulationEventDto event : events) {
+                switch (event.type()) {
+                    case CELL_CLOSURE -> cells.add(event.cell());
+                    case STATION_CLOSURE -> stations.add(event.stationId());
+                    case BATTERY_CHANGE -> robot(event.robotId()).setEnergy(event.energy());
+                    case TELEMETRY_LOSS -> unavailableTelemetry.add(event.robotId());
+                    case TELEMETRY_RESTORE -> unavailableTelemetry.remove(event.robotId());
+                }
+            }
+            setBlockedCells(cells);
+            if (unavailableStations.addAll(stations)) {
+                mapVersion++;
+                sequence++;
+            }
         }
 
         private void resetTickTracking() {
@@ -408,10 +489,17 @@ public class SimulatorService {
 
         SnapshotDto toSnapshotDto() {
             List<RobotTelemetryDto> telemetry = new ArrayList<>(robots.size());
+            Map<String, Cell> unavailablePositions = new LinkedHashMap<>();
             for (MutableRobotState robot : robots.values()) {
-                telemetry.add(robot.toTelemetryDto());
+                if (unavailableTelemetry.contains(robot.robotId())) {
+                    // Durante l'interruzione il robot resta fermo e continua a occupare la sua cella.
+                    unavailablePositions.put(robot.robotId(), robot.position().toCell());
+                } else {
+                    telemetry.add(robot.toTelemetryDto());
+                }
             }
-            return new SnapshotDto(runId, tick, mapVersion, sequence, telemetry);
+            return new SnapshotDto(runId, tick, mapVersion, sequence,
+                    telemetry, blockedCells(), unavailableStations, dynamicBlockedEdges, unavailablePositions);
         }
 
         private static Set<Edge> expandUndirected(Iterable<Edge> edges) {
@@ -469,4 +557,5 @@ public class SimulatorService {
             return new RobotTelemetryDto(robotId, position, energy, status, load, lastResult);
         }
     }
+
 }

@@ -1,13 +1,20 @@
 package it.se4as.warehouse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import it.se4as.warehouse.components.Cell;
 import it.se4as.warehouse.components.Scenario;
+import it.se4as.warehouse.coordinator.CoordinatedSimulation;
+import it.se4as.warehouse.coordinator.CoordinatedSimulationController;
 import it.se4as.warehouse.coordinator.CoordinatorService;
 import it.se4as.warehouse.coordinator.CoordinatorService.CommandDispatchResponseDto;
 import it.se4as.warehouse.coordinator.CoordinatorService.DiscrepancyType;
 import it.se4as.warehouse.coordinator.CoordinatorService.ReconciliationStatus;
 import it.se4as.warehouse.coordinator.CoordinatorService.SnapshotIngestionResponseDto;
 import it.se4as.warehouse.coordinator.RestSimulatorClient;
+import it.se4as.warehouse.orders.OrderModels.OrderPriority;
+import it.se4as.warehouse.orders.OrderModels.OrderRequest;
+import it.se4as.warehouse.planning.EnergyEstimator;
+import it.se4as.warehouse.planning.OrderPlanningService;
 import it.se4as.warehouse.protocol.Protocol.CommandAction;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
@@ -16,8 +23,11 @@ import it.se4as.warehouse.protocol.Protocol.PositionDto;
 import it.se4as.warehouse.protocol.Protocol.RejectionReason;
 import it.se4as.warehouse.protocol.Protocol.RobotStatus;
 import it.se4as.warehouse.protocol.Protocol.RobotTelemetryDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventType;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.protocol.ProtocolValidator;
+import it.se4as.warehouse.routing.GridRouter;
 import it.se4as.warehouse.simulator.SimulatorController;
 import it.se4as.warehouse.simulator.SimulatorService;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +39,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.client.RestClient;
 
 import java.util.List;
@@ -276,6 +287,36 @@ class WarehouseProtocolIntegrationTest {
                 .andExpect(jsonPath("$.reconciliations[0].status").value(ReconciliationStatus.DISCREPANCY.name()))
                 .andExpect(jsonPath("$.reconciliations[0].discrepancies[0].type")
                         .value(DiscrepancyType.POSITION_MISMATCH.name()));
+    }
+
+    @Test
+    void coordinatorApiForwardsScheduledClosureBeforePlanningTheRemoteTick() throws Exception {
+        var client = new RestSimulatorClient(RestClient.builder().baseUrl("http://localhost:" + port).build(), objectMapper);
+        var validator = new ProtocolValidator();
+        var coordinator = new CoordinatorService(client, validator, scenario);
+        var planning = new OrderPlanningService(scenario, new EnergyEstimator(scenario, new GridRouter(scenario)),
+                coordinator, validator);
+        var simulation = new CoordinatedSimulation(client, coordinator, planning);
+        var api = MockMvcBuilders.standaloneSetup(new CoordinatedSimulationController(simulation)).build();
+
+        simulation.reset("run-e2e");
+        planning.submitOrder(new OrderRequest("run-e2e", "O-A", "A", OrderPriority.ORDINARY, 20L, 0L));
+        planning.planAssignments(client.fetchSnapshot());
+
+        var event = new SimulationEventDto(SimulationEventType.CELL_CLOSURE, 3L,
+                new Cell(2, 1), null, null, null);
+        api.perform(post("/api/coordinator/events").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(event)))
+                .andExpect(status().isNoContent());
+
+        assertThat(simulation.advanceTick().blockedCells()).isEmpty();
+        assertThat(simulation.advanceTick().robotsById().get("R1").load()).isEqualTo("A");
+        var tick = simulation.advanceTick();
+        assertThat(tick.tick()).isEqualTo(3L);
+        assertThat(tick.blockedCells()).containsExactly(new Cell(2, 1));
+        var robot = tick.robotsById().get("R1");
+        assertThat(robot.position().toCell()).isEqualTo(new Cell(1, 2));
+        assertThat(robot.lastResult().status()).isEqualTo(CommandStatus.EXECUTED);
     }
 
     @Test

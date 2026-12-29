@@ -12,6 +12,8 @@ import it.se4as.warehouse.protocol.Protocol.CommandStatus;
 import it.se4as.warehouse.protocol.Protocol.PositionDto;
 import it.se4as.warehouse.protocol.Protocol.RejectionReason;
 import it.se4as.warehouse.protocol.Protocol.RobotStatus;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventType;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.protocol.ProtocolValidator;
 import it.se4as.warehouse.simulator.SimulatorService.CommandSubmissionOutcome;
@@ -53,6 +55,44 @@ class SimulatorServiceTest {
             return delegate.execute(state, command);
         };
         simulatorService = new SimulatorService(scenario, new ProtocolValidator(), countingExecutor);
+    }
+
+    @Test
+    void scheduledBatteryAndTelemetryEventsKeepPhysicalOccupancyAndResetWithTheRun() {
+        var r1Move = new CommandDto("run-1", "R1", "r1-to-depot", 1L, 0L,
+                CommandAction.MOVE, null, new PositionDto(1, 1));
+        var r2Move = new CommandDto("run-1", "R2", "r2-to-depot", 1L, 0L,
+                CommandAction.MOVE, null, new PositionDto(1, 0));
+        assertThat(simulatorService.submitCommand(r1Move).result().status()).isEqualTo(CommandStatus.EXECUTED);
+        assertThat(simulatorService.submitCommand(r2Move).result().status()).isEqualTo(CommandStatus.EXECUTED);
+
+        simulatorService.scheduleEvent(new SimulationEventDto(
+                SimulationEventType.BATTERY_CHANGE, 1L, null, null, "R1", 12));
+        simulatorService.scheduleEvent(new SimulationEventDto(
+                SimulationEventType.TELEMETRY_LOSS, 2L, null, null, "R1", null));
+        simulatorService.scheduleEvent(new SimulationEventDto(
+                SimulationEventType.TELEMETRY_RESTORE, 3L, null, null, "R1", null));
+        assertThat(simulatorService.advanceTick().robotsById().get("R1").energy()).isEqualTo(12);
+        SnapshotDto withoutTelemetry = simulatorService.advanceTick();
+        assertThat(withoutTelemetry.robotsById()).doesNotContainKey("R1");
+        assertThat(withoutTelemetry.unavailableRobotPositions()).containsEntry("R1", new Cell(1, 1));
+
+        var occupied = new CommandDto("run-1", "R2", "try-occupied", 1L, 2L,
+                CommandAction.MOVE, null, new PositionDto(1, 1));
+        assertThat(simulatorService.submitCommand(occupied).result().rejectionReason())
+                .isEqualTo(RejectionReason.CELL_OCCUPIED);
+        var restored = simulatorService.advanceTick().robotsById().get("R1");
+        assertThat(restored.position()).isEqualTo(new PositionDto(1, 1));
+        assertThat(restored.energy()).isEqualTo(12);
+
+        simulatorService.scheduleEvent(new SimulationEventDto(
+                SimulationEventType.TELEMETRY_LOSS, 4L, null, null, "R1", null));
+        simulatorService.reset("run-1");
+        SnapshotDto afterReset = null;
+        for (int tick = 1; tick <= 4; tick++) {
+            afterReset = simulatorService.advanceTick();
+        }
+        assertThat(afterReset.robotsById().get("R1").energy()).isEqualTo(30);
     }
 
     @Test

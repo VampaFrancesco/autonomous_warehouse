@@ -1,10 +1,12 @@
 package it.se4as.warehouse.simulator;
 
+import it.se4as.warehouse.components.Cell;
 import it.se4as.warehouse.coordinator.CoordinatorService;
 import it.se4as.warehouse.planning.OrderPlanningService;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
 import it.se4as.warehouse.protocol.Protocol.CommandStatus;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.simulator.SimulatorService.CommandSubmissionOutcome;
 import org.springframework.beans.factory.ObjectProvider;
@@ -69,6 +71,31 @@ public class SimulatorController {
             planningService.clearRun(resetRunId);
             coordinatorService.clearRun(resetRunId);
         });
+    }
+
+    @PostMapping("/events")
+    public ResponseEntity<Void> scheduleEvent(@RequestBody SimulationEventDto event) {
+        simulatorService.scheduleEvent(event);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/events/cell-closure")
+    public ResponseEntity<Void> scheduleCellClosure(
+            @RequestParam long tick,
+            @RequestParam int x,
+            @RequestParam int y
+    ) {
+        simulatorService.scheduleCellClosure(tick, new Cell(x, y));
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/events/station-closure")
+    public ResponseEntity<Void> scheduleStationClosure(
+            @RequestParam long tick,
+            @RequestParam String stationId
+    ) {
+        simulatorService.scheduleStationClosure(tick, stationId);
+        return ResponseEntity.noContent().build();
     }
 
     private static HttpStatus resolveHttpStatus(CommandResultDto result) {

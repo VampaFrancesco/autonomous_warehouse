@@ -50,10 +50,16 @@ public interface CommandExecutor {
             }
             case START_SERVICE -> {
                 Cell currentCell = robot.position().toCell();
-                boolean atStation = scenario.getStations().stream().anyMatch(station -> station.cell().equals(currentCell));
-                if (!atStation || robot.load() == null) {
+                var station = scenario.getStations().stream()
+                        .filter(candidate -> candidate.cell().equals(currentCell))
+                        .findFirst().orElse(null);
+                if (station == null || robot.load() == null) {
                     yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
                             "Il picking richiede un contenitore a una postazione");
+                }
+                if (state.isStationUnavailable(station.id())) {
+                    yield reject(state, command, RejectionReason.EXECUTION_REJECTED,
+                            "Postazione di picking chiusa: " + station.id());
                 }
                 if (state.isPickingAt(robot.position())) {
                     yield reject(state, command, RejectionReason.EXECUTION_REJECTED,

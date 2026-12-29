@@ -8,6 +8,8 @@ import it.se4as.warehouse.orders.OrderModels.PlanRequest;
 import it.se4as.warehouse.orders.OrderModels.PlanResponse;
 import it.se4as.warehouse.planning.OrderPlanningService;
 import it.se4as.warehouse.simulator.SimulatorController;
+import it.se4as.warehouse.simulator.SimulatorService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,9 +29,11 @@ import java.util.List;
 public class OrderController {
 
     private final OrderPlanningService planningService;
+    private final ObjectProvider<SimulatorService> simulatorService;
 
-    public OrderController(OrderPlanningService planningService) {
+    public OrderController(OrderPlanningService planningService, ObjectProvider<SimulatorService> simulatorService) {
         this.planningService = planningService;
+        this.simulatorService = simulatorService;
     }
 
     @PostMapping
@@ -57,7 +61,9 @@ public class OrderController {
 
     @PostMapping("/plan")
     public PlanResponse plan(@RequestBody(required = false) PlanRequest request) {
-        return planningService.planForRun(request);
+        // Con il simulatore nello stesso processo, usiamo direttamente il suo snapshot corrente.
+        var localSimulator = simulatorService.getIfAvailable();
+        return planningService.planForRun(request, localSimulator == null ? null : localSimulator.currentSnapshot());
     }
 
     @GetMapping("/missions")

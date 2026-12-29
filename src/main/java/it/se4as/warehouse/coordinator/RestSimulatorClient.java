@@ -3,6 +3,7 @@ package it.se4as.warehouse.coordinator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.se4as.warehouse.protocol.Protocol.CommandDto;
 import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.protocol.ProtocolExceptionHandler.ProtocolException;
 import org.springframework.beans.factory.ObjectProvider;
@@ -15,11 +16,13 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.HttpClientErrorException;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 @Component
@@ -79,6 +82,18 @@ public class RestSimulatorClient implements SimulatorClient {
             throw ex;
         } catch (RestClientException ex) {
             throw ProtocolException.badGateway(ERROR_CODE, "Errore nel recupero dello snapshot dal simulatore", ex);
+        }
+    }
+
+    @Override
+    public void scheduleEvent(SimulationEventDto event) {
+        try {
+            restClient.post().uri("/api/simulator/events")
+                    .contentType(MediaType.APPLICATION_JSON).body(event).retrieve().toBodilessEntity();
+        } catch (HttpClientErrorException.BadRequest ex) {
+            throw ProtocolException.badRequest("INVALID_SIMULATION_EVENT", "Evento rifiutato dal simulatore", List.of());
+        } catch (RestClientException ex) {
+            throw ProtocolException.badGateway(ERROR_CODE, "Errore nella programmazione dell'evento", ex);
         }
     }
 

@@ -2,6 +2,7 @@ package it.se4as.warehouse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.se4as.warehouse.components.Cell;
+import it.se4as.warehouse.components.Edge;
 import it.se4as.warehouse.orders.OrderModels.MissionDto;
 import it.se4as.warehouse.orders.OrderModels.MissionEvent;
 import it.se4as.warehouse.orders.OrderModels.MissionEventType;
@@ -9,9 +10,15 @@ import it.se4as.warehouse.orders.OrderModels.MissionStatus;
 import it.se4as.warehouse.orders.OrderModels.OrderPriority;
 import it.se4as.warehouse.orders.OrderModels.OrderRequest;
 import it.se4as.warehouse.orders.OrderModels.PlanRequest;
+import it.se4as.warehouse.protocol.Protocol.CommandAction;
+import it.se4as.warehouse.protocol.Protocol.CommandDto;
+import it.se4as.warehouse.protocol.Protocol.CommandStatus;
 import it.se4as.warehouse.protocol.Protocol.RobotStatus;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventDto;
+import it.se4as.warehouse.protocol.Protocol.SimulationEventType;
 import it.se4as.warehouse.protocol.Protocol.SnapshotDto;
 import it.se4as.warehouse.simulator.SimulatorController;
+import it.se4as.warehouse.simulator.SimulatorService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,6 +48,9 @@ class OrderPlanningIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private SimulatorService simulator;
 
     @BeforeEach
     void resetRun() throws Exception {
@@ -225,6 +235,129 @@ class OrderPlanningIntegrationTest {
                 .andExpect(jsonPath("$.mission.missionId").value("M-O-A"));
         advanceTick();
         assertThat(onlyMission()).isEqualTo(mission);
+    }
+
+    @Test
+    void scheduledCellClosureChangesRouteBeforeTheTickCommandsRun() throws Exception {
+        orderAAndPlan("P1");
+        var closed = new Cell(2, 1);
+        schedule(new SimulationEventDto(SimulationEventType.CELL_CLOSURE, 3L, closed, null, null, null));
+
+        advanceTick();
+        var before = advanceTick();
+        assertThat(before.blockedCells()).isEmpty();
+        assertThat(before.robotsById().get("R1").load()).isEqualTo("A");
+
+        var detour = List.of(new Cell(1, 2), new Cell(2, 2), new Cell(3, 2), new Cell(3, 1));
+        for (Cell expected : detour) {
+            var snapshot = advanceTick();
+            var robot = snapshot.robotsById().get("R1");
+            assertThat(snapshot.blockedCells()).containsExactly(closed);
+            assertThat(robot.position().toCell()).isEqualTo(expected);
+            assertThat(robot.lastResult().status()).isEqualTo(CommandStatus.EXECUTED);
+            assertThat(robot.lastResult().tick()).isEqualTo(snapshot.tick());
+        }
+        assertThat(onlyMission().deliveryPath()).containsExactly(
+                new Cell(1, 1), new Cell(1, 2), new Cell(2, 2), new Cell(3, 2), new Cell(3, 1));
+
+        for (int tick = 7; tick <= 14; tick++) {
+            advanceTick();
+        }
+        MissionDto completed = onlyMission();
+        assertThat(completed.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(completed.events()).containsExactly(
+                new MissionEvent(MissionEventType.DELIVERY_CONFIRMED, 9L, new Cell(3, 1)),
+                new MissionEvent(MissionEventType.CONTAINER_RETURNED, 14L, new Cell(1, 1)));
+    }
+
+    @Test
+    void closingStationBeforePickingPreventsServiceAndNewAssignmentsThere() throws Exception {
+        orderAAndPlan("P1");
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 5L, null, "P1", null, null));
+        for (int tick = 1; tick <= 4; tick++) {
+            assertThat(advanceTick().unavailableStations()).isEmpty();
+        }
+        assertThat(advanceTick().unavailableStations()).containsExactly("P1");
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.SUSPENDED);
+        var serviceCommand = new CommandDto("run-1", "R1", "closed-station", 1L, 5L,
+                CommandAction.START_SERVICE, "M-O-A", null);
+        mockMvc.perform(post("/api/simulator/commands").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(serviceCommand)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+
+        resetRun();
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 1L, null, "P1", null, null));
+        advanceTick();
+        orderAAndPlan("P2");
+    }
+
+    @Test
+    void suspendsAfterThreeWaitsAndResumesWhenAPathOpens() throws Exception {
+        orderAAndPlan("P1");
+        advanceTick();
+        advanceTick();
+        Set<Cell> closed = Set.of(new Cell(0, 1), new Cell(2, 1), new Cell(1, 0), new Cell(1, 2));
+        for (Cell cell : closed) {
+            schedule(new SimulationEventDto(SimulationEventType.CELL_CLOSURE, 3L, cell, null, null, null));
+        }
+        for (int tick = 3; tick <= 5; tick++) {
+            var robot = advanceTick().robotsById().get("R1");
+            assertThat(robot.status()).isEqualTo(RobotStatus.WAITING);
+            assertThat(onlyMission().status()).isEqualTo(MissionStatus.TO_STATION);
+        }
+        var suspended = advanceTick().robotsById().get("R1");
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.SUSPENDED);
+        assertThat(advanceTick().robotsById().get("R1").lastResult()).isEqualTo(suspended.lastResult());
+
+        simulator.setBlockedCells(Set.of(new Cell(0, 1), new Cell(2, 1), new Cell(1, 0)));
+        assertThat(advanceTick().robotsById().get("R1").position().toCell()).isEqualTo(new Cell(1, 2));
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.TO_STATION);
+    }
+
+    @Test
+    void retreatsWhenThereIsRoomToMoveButTheDestinationIsCutOff() throws Exception {
+        orderAAndPlan("P1");
+        advanceTick();
+        advanceTick();
+        simulator.setBlockedCells(Set.of(new Cell(2, 1), new Cell(3, 0), new Cell(3, 2)));
+        for (int tick = 3; tick <= 5; tick++) {
+            assertThat(advanceTick().robotsById().get("R1").position().toCell()).isEqualTo(new Cell(1, 1));
+        }
+        assertThat(advanceTick().robotsById().get("R1").position().toCell()).isEqualTo(new Cell(0, 1));
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.TO_STATION);
+    }
+
+    @Test
+    void keepsTheDepotAsTheReturnTargetAfterReroutingFromMidJourney() throws Exception {
+        orderAAndPlan("P1");
+        advanceTick();
+        advanceTick();
+        assertThat(advanceTick().robotsById().get("R1").position().toCell()).isEqualTo(new Cell(2, 1));
+        simulator.setBlockedEdges(Set.of(new Edge(new Cell(2, 1), new Cell(3, 1))));
+        assertThat(advanceTick().robotsById().get("R1").position().toCell()).isEqualTo(new Cell(2, 2));
+        assertThat(onlyMission().deliveryPath().getFirst()).isEqualTo(new Cell(2, 1));
+        for (int tick = 5; tick <= 14; tick++) {
+            advanceTick();
+        }
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(onlyMission().events().getLast().cell()).isEqualTo(new Cell(1, 1));
+    }
+
+    private void orderAAndPlan(String stationId) throws Exception {
+        var order = new OrderRequest("run-1", "O-A", "A", OrderPriority.ORDINARY, 30L, 0L);
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(order)))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/orders/plan"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.newlyAssigned[0].stationId").value(stationId));
+    }
+
+    private void schedule(SimulationEventDto event) throws Exception {
+        mockMvc.perform(post("/api/simulator/events").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(event)))
+                .andExpect(status().isNoContent());
     }
 
     private void syncSnapshot() throws Exception {
