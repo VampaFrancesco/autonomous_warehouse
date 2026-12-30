@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="glass" x2=".8" y2="1"><stop stop-color="#324b68"/><stop offset="1" stop-color="#101829"/></linearGradient>
+    <linearGradient id="shell" x2=".9" y2=".6"><stop stop-color="#fff"/><stop offset="1" stop-color="#ccd9ee"/></linearGradient>
+    <linearGradient id="paper" x2=".3" y2="1"><stop stop-color="#f9bd71"/><stop offset="1" stop-color="#e49742"/></linearGradient>
+    <linearGradient id="steel" x2="0" y2="1"><stop stop-color="#e6eff9"/><stop offset=".45" stop-color="#fff"/><stop offset="1" stop-color="#8d9fbd"/></linearGradient>
+    <g id="parcel">
+      <path d="M0 10 24 0l24 10v24L24 45 0 34Z" fill="#b46b30"/>
+      <path d="M0 10 24 20v25L0 34Z" fill="url(#paper)"/>
+      <path d="m0 10 24-10 24 10-24 10Z" fill="#ffda98"/>
+      <path d="m10 6 24 10v9l5-2v-9L15 4Z" fill="#fff1cd"/>
+      <path d="m4 23 10 4v7L4 30Z" fill="#fff7df"/>
+      <path d="m6 25 0 4m2-3v4m3-3v4" stroke="#99603b" stroke-width="1.2"/>
+      <path d="M24 20v25M0 10l24 10 24-10" fill="none" stroke="#925726" stroke-opacity=".35"/>
+    </g>
+    <g id="roller">
+      <path d="m0 0 35 15" stroke="#687d97" stroke-width="8" stroke-linecap="round"/>
+      <path d="m0-1 35 15" stroke="#e5edf8" stroke-width="6" stroke-linecap="round"/>
+      <path d="m0-3 35 15" stroke="#fff" stroke-width="1.6"/>
+    </g>
+  </defs>
+  <symbol id="robot" viewBox="0 0 120 100">
+    <g fill="#152339">
+      <rect x="13" y="52" width="21" height="31" rx="8"/>
+      <rect x="78" y="59" width="22" height="33" rx="9"/>
+      <rect x="29" y="62" width="23" height="31" rx="9"/>
+    </g>
+    <path d="M12 43Q13 35 26 31L85 28Q107 31 109 45V67Q107 80 87 85L45 88Q18 82 12 69Z" fill="#344667"/>
+    <path d="M11 42Q11 31 25 27L79 25Q108 27 109 40V63Q109 78 90 80L47 84Q14 79 11 63Z" fill="url(#shell)"/>
+    <path d="M11 45 37 53V79Q14 76 11 63Z" fill="currentColor"/>
+    <path d="M11 45 37 53V79Q14 76 11 63Z" fill="#0c1a37" opacity=".23"/>
+    <path d="M11 43Q9 33 19 26L37 15Q42 12 52 12L84 14Q91 14 99 23L107 32Q114 44 102 49L45 56Q34 57 24 52Z" fill="currentColor"/>
+    <path d="m18 29 21-12q5-3 15-3l29 2q6 0 10 5L54 22Q29 23 18 29" fill="white" opacity=".36"/>
+    <path d="M35 42Q35 33 48 31L91 28Q105 28 108 39V61Q108 73 94 75L50 79Q36 79 35 67Z" fill="#f3f8ff"/>
+    <path d="M40 46Q40 37 50 36L92 33Q103 33 103 43V58Q103 67 93 68L51 72Q40 72 40 62Z" fill="url(#glass)"/>
+    <path d="M45 45q0-5 7-5l37-3-33 10-11 12Z" fill="#fff" opacity=".09"/>
+    <path d="M59 49v9m26-11v9" fill="none" stroke="#7cfaff" stroke-width="6" stroke-linecap="round"/>
+    <path d="m17 53 11 5m-11 1 11 5" stroke="#0a214c" stroke-opacity=".65" stroke-width="2.4" stroke-linecap="round"/>
+    <path d="M47 80 95 76" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    <path d="M40 14v7c0 8 34 8 34 0v-7" fill="#202c43"/>
+    <ellipse cx="57" cy="14" rx="17" ry="6" fill="url(#shell)"/>
+    <ellipse cx="57" cy="14" rx="10" ry="3" fill="currentColor"/>
+    <path d="M80 82h11m-54 4h9" stroke="#46516b" stroke-width="3" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="depot" viewBox="0 0 120 100">
+    <path d="m6 61 54-22 54 22v10L60 95 6 71Z" fill="#64432e"/>
+    <path d="m6 61 54 23v11L6 71Z" fill="#956643"/>
+    <path d="m6 61 54-22 54 22-54 23Z" fill="#ce9451"/>
+    <path d="m15 70 13 6m6 3 14 6m22 0 14-6m7-3 13-6" fill="none" stroke="#463226" stroke-width="5"/>
+    <use xlink:href="#parcel" x="13" y="28"/>
+    <use xlink:href="#parcel" x="59" y="28"/>
+    <use xlink:href="#parcel" x="36" y="38"/>
+    <use xlink:href="#parcel" x="36" y="11"/>
+  </symbol>
+  <symbol id="station" viewBox="0 0 120 100">
+    <path d="M16 53v19l7 3V56M49 68v21l8 3V70m40-20v17l7-3V48" fill="#3c4f6b"/>
+    <path d="m9 45 59-24 43 18v15L52 80 9 61Z" fill="#147389"/>
+    <path d="m9 45 43 19 59-25v15L52 80V65L9 47Z" fill="#009d9b"/>
+    <path d="m8 45 60-26 44 19-60 28Z" fill="#485d7a"/>
+    <use xlink:href="#roller" x="16" y="46"/><use xlink:href="#roller" x="25" y="42"/>
+    <use xlink:href="#roller" x="34" y="38"/><use xlink:href="#roller" x="43" y="34"/>
+    <use xlink:href="#roller" x="52" y="30"/><use xlink:href="#roller" x="61" y="26"/>
+    <use xlink:href="#roller" x="70" y="22"/>
+    <path d="m8 45 44 19 60-27v7L52 71 8 52Z" fill="#2fd1bf"/>
+    <path d="m8 45 44 19 60-27" fill="none" stroke="#97ede1" stroke-width="2"/>
+    <path d="m14 55 29 13" stroke="#102c42" stroke-width="3.5" stroke-linecap="round" stroke-dasharray=".1 7"/>
+    <use xlink:href="#parcel" transform="translate(46 5) scale(.83)"/>
+  </symbol>
+  <symbol id="charge" viewBox="0 0 120 100">
+    <path d="M40 75 55 66l41 10v7L61 94 28 85v-6Z" fill="#166254"/>
+    <path d="m28 79 33 9 35-12-36-9Z" fill="#59dec0"/>
+    <path d="M36 21Q37 16 44 13L62 8l17 5q5 1 5 7v53l-25 9-23-6Z" fill="#118569"/>
+    <path d="m36 21 24 4v56l-24-5Z" fill="#15bb89"/>
+    <path d="m36 21 24 4 24-8-22-9-19 5Z" fill="#7ce7bf"/>
+    <path d="M42 25 63 29v47l-21-5Z" fill="#f5fffe"/>
+    <path d="m57 35-11 16 7 2-3 13 11-17-7-1Z" fill="#079873"/>
+    <path d="M80 32q19 0 16 20t-11 9V48" fill="none" stroke="#29405a" stroke-width="5" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="parking" viewBox="0 0 120 100">
+    <rect x="28" y="18" width="64" height="64" rx="14" fill="#e1e9fa" stroke="#a9bcde" stroke-dasharray="6 4" stroke-width="3"/>
+    <path d="M52 68V33h11c16 0 16 21 0 21H52" stroke="#7086aa" fill="none" stroke-width="7" stroke-linejoin="round"/>
+  </symbol>
+</svg>

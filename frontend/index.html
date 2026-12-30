@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Autonomous Warehouse · Simulazione</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header id="overview">
+    <div class="wrap top">
+      <a class="brand" href="#overview">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="currentColor" stroke="none"/>
+          <path d="m20 7 12 6.5-12 6.6-12-6.6ZM8 16.4l10.7 5.9v11L8 27.1Z" fill="white" stroke="none"/>
+          <path d="M32 16.4 21.3 22.3v11L32 27.1Z" fill="#adceff" stroke="none"/>
+        </svg>Autonomous Warehouse
+      </a>
+      <nav aria-label="Navigazione principale">
+        <a href="#overview"><svg aria-hidden="true"><use href="/icons.svg#grid"/></svg>Panoramica</a>
+        <a href="#history"><svg aria-hidden="true"><use href="/icons.svg#list"/></svg>Missioni</a>
+        <button id="events" disabled><svg aria-hidden="true"><use href="/icons.svg#event"/></svg>Eventi</button>
+      </nav>
+      <div class="tools">
+        <span id="connection" role="status">Connessione…</span>
+        <button id="guide" class="icon" aria-label="Guida alla simulazione" title="Guida"><svg aria-hidden="true"><use href="/icons.svg#help"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="toolbar">
+      <h1>Simulazione <small id="status">In pausa</small></h1>
+      <div class="controls">
+        <span class="time"><svg aria-hidden="true"><use href="/icons.svg#time"/></svg> Tick <b id="tick">–</b></span>
+        <button class="primary" id="play" disabled><svg aria-hidden="true"><use href="/icons.svg#play"/></svg>Riproduci</button>
+        <button id="step" disabled><svg aria-hidden="true"><use href="/icons.svg#step"/></svg>+1 tick</button>
+        <label class="speed"><select id="speed" aria-label="Velocità di riproduzione">
+          <option value="0.5">0,5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option>
+        </select><svg aria-hidden="true"><use href="/icons.svg#down"/></svg></label>
+        <button class="icon" id="reset" disabled aria-label="Reset simulazione" title="Reset simulazione"><svg aria-hidden="true"><use href="/icons.svg#reset"/></svg></button>
+      </div>
+    </div>
+    <div id="error" role="alert" hidden><span></span><button id="retry">Riprova</button></div>
+    <div class="workspace">
+      <section id="map-panel" class="card">
+        <div class="heading">
+          <h2><svg aria-hidden="true"><use href="/icons.svg#map"/></svg>Mappa del magazzino</h2>
+          <div class="options">
+            <label class="switch"><input type="checkbox" role="switch" id="routes" checked>Percorsi</label>
+            <button class="icon" id="expand" aria-label="Ingrandisci mappa" title="Ingrandisci mappa"><svg aria-hidden="true"><use href="/icons.svg#expand"/></svg></button>
+          </div>
+        </div>
+        <div class="canvas">
+          <div id="map" aria-label="Griglia del magazzino"></div>
+        </div>
+        <div class="legend">
+          <span><svg aria-hidden="true"><use href="/icons.svg#box"/></svg>Deposito</span><span><svg aria-hidden="true"><use href="/icons.svg#station"/></svg>Picking</span>
+          <span><svg aria-hidden="true"><use href="/icons.svg#event"/></svg>Ricarica</span><span><i class="stripe"></i>Passaggio chiuso</span>
+        </div>
+      </section>
+      <aside>
+        <section class="card">
+          <div class="heading"><h2><svg aria-hidden="true"><use href="/icons.svg#bot"/></svg>Flotta</h2><span id="fleet-count"></span></div>
+          <div id="fleet"></div>
+        </section>
+        <section class="card">
+          <div class="heading"><h2><svg aria-hidden="true"><use href="/icons.svg#box"/></svg>Nuovo ordine</h2></div>
+          <form id="order">
+            <fieldset><legend>Contenitore</legend><div id="containers"></div></fieldset>
+            <label class="repeat"><input id="repeat" type="checkbox" checked>Invia due volte lo stesso ordine</label>
+            <button class="primary" id="start" disabled>Avvia missione <svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg></button>
+          </form>
+        </section>
+      </aside>
+    </div>
+    <section class="card" id="history">
+      <div class="heading">
+        <h2><svg aria-hidden="true"><use href="/icons.svg#list"/></svg>Missioni <span class="count" id="count">0</span></h2>
+        <select id="filter" aria-label="Filtra missioni">
+          <option value="all">Tutte</option><option value="active">Attive</option>
+          <option value="queued">In coda</option><option value="done">Completate</option>
+        </select>
+      </div>
+      <div id="missions"></div>
+    </section>
+  </main>
+  <div id="feedback" role="status" hidden></div>
+
+  <dialog id="event-dialog" aria-labelledby="event-title">
+    <div class="heading"><h2 id="event-title"><svg aria-hidden="true"><use href="/icons.svg#event"/></svg>Programma evento</h2><button class="icon" aria-label="Chiudi"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
+    <form id="event-form">
+      <p>L’evento si applica prima dei comandi del tick scelto. La simulazione resta in pausa.</p>
+      <label>Evento<select id="type">
+        <option value="CELL_CLOSURE">Chiusura cella</option>
+        <option value="STATION_CLOSURE">Chiusura postazione</option>
+        <option value="BATTERY_CHANGE">Variazione batteria</option>
+        <option value="TELEMETRY_LOSS">Perdita telemetria</option>
+        <option value="TELEMETRY_RESTORE">Ripristino telemetria</option>
+      </select></label>
+      <label>Tick di attivazione<input type="number" id="at" required></label>
+      <label><span id="target-label">Cella (x, y)</span><select id="target"></select></label>
+      <label id="energy-field" hidden>Energia residua in unità<input type="number" id="energy" min="0" value="5"></label>
+      <span role="alert" id="event-error"></span>
+      <button class="primary">Programma evento <svg aria-hidden="true"><use href="/icons.svg#arrow"/></svg></button>
+    </form>
+  </dialog>
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="heading"><h2 id="help-title"><svg aria-hidden="true"><use href="/icons.svg#help"/></svg>Guida alla simulazione</h2><button class="icon" aria-label="Chiudi"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="help">
+      <h3>Prova una consegna</h3>
+      <p>Scegli A e premi <b>Avvia missione</b>. Con il doppio invio il sistema riconosce l’ordine duplicato e crea una sola missione. Il robot preleva il contenitore, lo porta al picking e lo riporta al deposito.</p>
+      <h3>Segui il percorso</h3>
+      <p>Metti in pausa e usa <b>+1 tick</b> per avanzare di un passo. La linea tratteggiata indica il tragitto pianificato. Seleziona un robot nella flotta per leggere la sua telemetria.</p>
+      <h3>Simula una deviazione</h3>
+      <p>Parti dal tick 0. In <b>Eventi</b> programma la chiusura della cella (2, 1) al tick 3, poi avvia una missione per A. Il robot cercherà un percorso alternativo.</p>
+      <p>Il reset cancella ordini ed eventi della simulazione corrente.</p>
+    </div>
+  </dialog>
+  <dialog id="robot-dialog" aria-labelledby="robot-title">
+    <div class="heading"><h2 id="robot-title">Telemetria</h2><button class="icon" aria-label="Chiudi"><svg aria-hidden="true"><use href="/icons.svg#close"/></svg></button></div>
+    <dl id="telemetry"></dl>
+  </dialog>
+</body>
+</html>

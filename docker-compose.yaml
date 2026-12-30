@@ -8,6 +8,24 @@ x-warehouse: &warehouse
     retries: 20
 
 services:
+  frontend:
+    image: node:22-alpine
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    environment:
+      HOST: 0.0.0.0
+      COORDINATOR_URL: http://coordinator:8080
+      SIMULATOR_URL: http://simulator:8080
+      SCENARIO_FILE: /scenario.json
+    volumes:
+      - ./frontend:/app:ro
+      - ./src/main/resources/scenario.json:/scenario.json:ro
+    ports:
+      - "127.0.0.1:${WAREHOUSE_FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      coordinator:
+        condition: service_healthy
+
   simulator:
     <<: *warehouse
     environment:

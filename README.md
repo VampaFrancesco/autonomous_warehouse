@@ -4,9 +4,9 @@ Progetto SE4AS per simulare un magazzino *parts-to-picker*. Due robot mobili tra
 
 ## Avvio con Docker Compose
 
-Dalla radice del progetto esegui `docker compose up --build`. Si avviano il simulatore Java, il Fleet Manager Spring Boot e InfluxDB 2. Il Fleet Manager espone le API e serve direttamente la [dashboard](src/main/resources/static/). Il browser usa soltanto le API del coordinatore e degli ordini.
+Dalla radice del progetto esegui `docker compose up --build`. Si avviano la [dashboard](frontend/), il simulatore Java, il Fleet Manager Spring Boot e InfluxDB 2. Il container frontend serve la dashboard sulla porta 3000 e inoltra le richieste al coordinatore sulla porta 8080. Il browser usa soltanto le API del coordinatore e degli ordini.
 
-Apri [la demo](http://127.0.0.1:8080/), lascia selezionati **A** e **Invia due volte lo stesso ordine**, poi premi **Avvia missione**. Il coordinatore riceve due richieste con lo stesso ID. Nella sezione **Missioni** vedrai una sola missione, con la consegna al tick 7 e il rientro al tick 10 partendo dal tick 0.
+Apri [la demo](http://127.0.0.1:3000/), lascia selezionati **A** e **Invia due volte lo stesso ordine**, poi premi **Avvia missione**. Il coordinatore riceve due richieste con lo stesso ID. Nella sezione **Missioni** vedrai una sola missione, con la consegna al tick 7 e il rientro al tick 10 partendo dal tick 0.
 
 Usa **Pausa** e **+1 tick** per seguire i due tick di picking oppure **Riproduci** per riprendere. **Reset** azzera lo scenario condiviso con le API.
 
@@ -76,7 +76,7 @@ Apri [InfluxDB](http://127.0.0.1:18086/) con utente `warehouse` e password di de
 
 Compose mantiene i dati di InfluxDB e i file del coordinatore in volumi separati. Esegui `docker compose cp coordinator:/app/logs ./warehouse-logs` per copiare lo storico. Ogni cartella contiene `ticks.jsonl` con snapshot, missioni e verifiche e `missions.csv` con stato, consegna e rientro. Se una scrittura su InfluxDB fallisce, il coordinatore segnala l'errore nel log e prosegue. I punti mancanti non vengono reinviati automaticamente.
 
-Le credenziali predefinite servono solo per la demo locale. Puoi impostare `WAREHOUSE_INFLUX_PASSWORD` e `WAREHOUSE_INFLUX_TOKEN` prima della prima inizializzazione del volume. Per cambiare le porte locali usa `WAREHOUSE_PORT` e `WAREHOUSE_INFLUX_PORT`.
+Le credenziali predefinite servono solo per la demo locale. Puoi impostare `WAREHOUSE_INFLUX_PASSWORD` e `WAREHOUSE_INFLUX_TOKEN` prima della prima inizializzazione del volume. Per cambiare le porte locali usa `WAREHOUSE_FRONTEND_PORT`, `WAREHOUSE_PORT` e `WAREHOUSE_INFLUX_PORT`.
 
 ## Avvio locale e scenario alternativo
 
@@ -89,6 +89,16 @@ WAREHOUSE_SCENARIO="file:$PWD/src/test/resources/scenario-alternativo.json" mvn 
 ```
 
 Spring interrompe l'avvio se la configurazione è invalida. `mvn test` verifica il caricamento dei due layout e il rifiuto delle configurazioni con errori.
+
+## Sviluppare la dashboard
+
+I sorgenti della dashboard sono in [frontend/](frontend/). Maven include HTML, CSS, JavaScript e icone nel JAR durante la build. Con Docker Compose basta il comando di avvio indicato sopra.
+
+Con Compose la cartella `frontend/` è montata in sola lettura nel container. Dopo modifiche a HTML, CSS, JS o SVG ricarica [la dashboard](http://127.0.0.1:3000/). Se modifichi `server.mjs`, esegui `docker compose restart frontend`. Lascia attivo un solo server sulla porta 3000.
+
+In alternativa, con il backend avviato tramite Maven e Docker spento, puoi eseguire `npm start --prefix frontend` dalla radice con Node.js 22 o successivo. Se il backend usa un altro indirizzo, imposta `COORDINATOR_URL`.
+
+Dal menu **Eventi** puoi programmare una chiusura, una variazione della batteria o un’interruzione e un ripristino della telemetria. Per la prova della deviazione, programma la chiusura della cella (2, 1) al tick 3 prima di avviare la missione A. Attiva **Percorsi** per seguire il tragitto aggiornato. Seleziona un robot per vedere i dettagli del tick corrente.
 
 ## Sviluppo
 

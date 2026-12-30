@@ -3,3 +3,8 @@
 !pom.xml
 !src/
 !src/**
+!frontend/
+!frontend/*.html
+!frontend/*.css
+!frontend/*.js
+!frontend/*.svg
