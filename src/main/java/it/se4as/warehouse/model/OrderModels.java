@@ -127,6 +127,17 @@ public final class OrderModels {
                     status == MissionStatus.RETURNING ? path : returnPath
             );
         }
+
+        public MissionDto withStation(String nextStationId, long nextPlanVersion,
+                                      int nextDeliverySteps, int nextTotalEnergy,
+                                      List<Cell> nextPickupPath, List<Cell> nextDeliveryPath,
+                                      List<Cell> nextReturnPath) {
+            return new MissionDto(
+                    missionId, runId, orderId, containerId, robotId, nextStationId, depotId, status,
+                    nextPlanVersion, assignedTick, nextDeliverySteps, nextTotalEnergy,
+                    nextPickupPath, nextDeliveryPath, initialCommand, events, nextReturnPath
+            );
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

@@ -273,10 +273,11 @@ class OrderPlanningIntegrationTest {
     void closingStationBeforePickingPreventsServiceAndNewAssignmentsThere() throws Exception {
         orderAAndPlan("P1");
         schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 5L, null, "P1", null, null));
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 5L, null, "P2", null, null));
         for (int tick = 1; tick <= 4; tick++) {
             assertThat(advanceTick().unavailableStations()).isEmpty();
         }
-        assertThat(advanceTick().unavailableStations()).containsExactly("P1");
+        assertThat(advanceTick().unavailableStations()).containsExactlyInAnyOrder("P1", "P2");
         assertThat(onlyMission().status()).isEqualTo(MissionStatus.SUSPENDED);
         var serviceCommand = new CommandDto("run-1", "R1", "closed-station", 1L, 5L,
                 CommandAction.START_SERVICE, "M-O-A", null);
@@ -289,6 +290,157 @@ class OrderPlanningIntegrationTest {
         schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 1L, null, "P1", null, null));
         advanceTick();
         orderAAndPlan("P2");
+    }
+
+    @Test
+    void switchesFromClosedP1ToEquivalentP2BeforePickingKeepingSameOrder() throws Exception {
+        orderAAndPlan("P1");
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 5L, null, "P1", null, null));
+
+        for (int tick = 1; tick <= 4; tick++) {
+            advanceTick();
+        }
+        // Al tick 5 P1 chiude prima del picking: R1 passa a P2 mantenendo lo stesso ordine e si sposta su (3,0)
+        SnapshotDto tick5 = advanceTick();
+        assertThat(tick5.unavailableStations()).containsExactly("P1");
+        assertThat(tick5.robotsById().get("R1").position().toCell()).isEqualTo(new Cell(3, 0));
+        MissionDto redirected = onlyMission();
+        assertThat(redirected.orderId()).isEqualTo("O-A");
+        assertThat(redirected.missionId()).isEqualTo("M-O-A");
+        assertThat(redirected.stationId()).isEqualTo("P2");
+        assertThat(redirected.status()).isEqualTo(MissionStatus.TO_STATION);
+
+        for (int tick = 6; tick <= 12; tick++) {
+            advanceTick();
+        }
+        MissionDto completed = onlyMission();
+        assertThat(completed.orderId()).isEqualTo("O-A");
+        assertThat(completed.stationId()).isEqualTo("P2");
+        assertThat(completed.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(completed.events()).containsExactly(
+                new MissionEvent(MissionEventType.DELIVERY_CONFIRMED, 8L, new Cell(3, 0)),
+                new MissionEvent(MissionEventType.CONTAINER_RETURNED, 12L, new Cell(1, 1)));
+
+        mockMvc.perform(get("/api/orders/O-A"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.order.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.mission.stationId").value("P2"));
+    }
+
+    @Test
+    void switchesToP2WhenP1ClosesBeforePickupAtDepot() throws Exception {
+        orderAAndPlan("P1");
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 1L, null, "P1", null, null));
+
+        advanceTick();
+        MissionDto redirected = onlyMission();
+        assertThat(redirected.stationId()).isEqualTo("P2");
+        assertThat(redirected.status()).isEqualTo(MissionStatus.TO_DEPOT);
+        assertThat(redirected.deliveryPath().getLast()).isEqualTo(new Cell(3, 0));
+
+        for (int tick = 2; tick <= 15 && onlyMission().status().isActive(); tick++) {
+            SnapshotDto snap = advanceTick();
+            var r1 = snap.robotsById().get("R1");
+            if (r1.status() == RobotStatus.PICKING) {
+                assertThat(r1.position().toCell()).isEqualTo(new Cell(3, 0));
+            }
+        }
+        MissionDto completed = onlyMission();
+        assertThat(completed.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(completed.stationId()).isEqualTo("P2");
+        assertThat(completed.events()).hasSize(2);
+        assertThat(completed.events().get(0).type()).isEqualTo(MissionEventType.DELIVERY_CONFIRMED);
+        assertThat(completed.events().get(0).cell()).isEqualTo(new Cell(3, 0));
+        assertThat(completed.events().get(1).type()).isEqualTo(MissionEventType.CONTAINER_RETURNED);
+        assertThat(completed.events().get(1).cell()).isEqualTo(new Cell(1, 1));
+    }
+
+    @Test
+    void finishesPickingAlreadyStartedWhenStationCloses() throws Exception {
+        orderAAndPlan("P1");
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 6L, null, "P1", null, null));
+
+        for (int tick = 1; tick <= 5; tick++) {
+            advanceTick();
+        }
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.PICKING);
+
+        // Al tick 6 P1 chiude mentre il picking è già avviato: il servizio si conclude su P1
+        SnapshotDto tick6 = advanceTick();
+        assertThat(tick6.unavailableStations()).containsExactly("P1");
+        assertThat(tick6.robotsById().get("R1").status()).isEqualTo(RobotStatus.PICKING);
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.PICKING);
+        assertThat(onlyMission().stationId()).isEqualTo("P1");
+
+        for (int tick = 7; tick <= 10; tick++) {
+            advanceTick();
+        }
+        MissionDto completed = onlyMission();
+        assertThat(completed.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(completed.stationId()).isEqualTo("P1");
+        assertThat(completed.events()).containsExactly(
+                new MissionEvent(MissionEventType.DELIVERY_CONFIRMED, 7L, new Cell(3, 1)),
+                new MissionEvent(MissionEventType.CONTAINER_RETURNED, 10L, new Cell(1, 1)));
+    }
+
+    @Test
+    void suspendsWhenNoStationIsEligibleAndResumesWhenStationFreesOrEnergyRecovers() throws Exception {
+        // Caso 1: P1 chiude mentre P2 è occupata da O-B; O-A si sospende e riprende appena P2 si libera
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(
+                                new OrderRequest("run-1", "O-A", "A", OrderPriority.URGENT, 30L, 0L))))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsBytes(
+                                new OrderRequest("run-1", "O-B", "B", OrderPriority.ORDINARY, 30L, 0L))))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/orders/plan"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.newlyAssigned", hasSize(2)));
+
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 5L, null, "P1", null, null));
+        for (int tick = 1; tick <= 5; tick++) {
+            advanceTick();
+        }
+        MissionDto missionA = missionById("M-O-A");
+        assertThat(missionA.status()).isEqualTo(MissionStatus.SUSPENDED);
+        assertThat(missionA.stationId()).isEqualTo("P1");
+
+        for (int tick = 6; tick <= 30 && missionById("M-O-A").status().isActive(); tick++) {
+            advanceTick();
+        }
+        MissionDto completedA = missionById("M-O-A");
+        assertThat(completedA.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(completedA.stationId()).isEqualTo("P2");
+        assertThat(completedA.events()).extracting(MissionEvent::type)
+                .containsExactly(MissionEventType.DELIVERY_CONFIRMED, MissionEventType.CONTAINER_RETURNED);
+        assertThat(completedA.events().getFirst().cell()).isEqualTo(new Cell(3, 0));
+
+        // Caso 2: P1 chiude ma R1 non ha energia per P2 (servono 9, ha 8) -> sospende, poi riprende dopo BATTERY_CHANGE
+        resetRun();
+        orderAAndPlan("P1");
+        schedule(new SimulationEventDto(SimulationEventType.STATION_CLOSURE, 5L, null, "P1", null, null));
+        schedule(new SimulationEventDto(SimulationEventType.BATTERY_CHANGE, 5L, null, null, "R1", 8));
+        schedule(new SimulationEventDto(SimulationEventType.BATTERY_CHANGE, 7L, null, null, "R1", 15));
+
+        for (int tick = 1; tick <= 6; tick++) {
+            advanceTick();
+        }
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.SUSPENDED);
+
+        SnapshotDto tick7 = advanceTick();
+        assertThat(tick7.robotsById().get("R1").position().toCell()).isEqualTo(new Cell(3, 0));
+        assertThat(onlyMission().stationId()).isEqualTo("P2");
+        assertThat(onlyMission().status()).isEqualTo(MissionStatus.TO_STATION);
+
+        for (int tick = 8; tick <= 16 && onlyMission().status().isActive(); tick++) {
+            advanceTick();
+        }
+        MissionDto resumed = onlyMission();
+        assertThat(resumed.status()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(resumed.stationId()).isEqualTo("P2");
+        assertThat(resumed.events()).extracting(MissionEvent::cell)
+                .containsExactly(new Cell(3, 0), new Cell(1, 1));
     }
 
     @Test
@@ -379,5 +531,17 @@ class OrderPlanningIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(1)))
                 .andReturn().getResponse().getContentAsByteArray();
         return objectMapper.readValue(response, MissionDto[].class)[0];
+    }
+
+    private MissionDto missionById(String missionId) throws Exception {
+        byte[] response = mockMvc.perform(get("/api/orders/missions"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray();
+        for (MissionDto mission : objectMapper.readValue(response, MissionDto[].class)) {
+            if (mission.missionId().equals(missionId)) {
+                return mission;
+            }
+        }
+        throw new AssertionError("Missione non trovata: " + missionId);
     }
 }

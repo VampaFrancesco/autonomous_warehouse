@@ -60,12 +60,13 @@ public class Orchestrator {
         this.scenario = scenario;
         this.logger = logger;
         var router = new GridRouter(scenario);
+        var energy = new EnergyEstimator(scenario, router);
         monitor = new Monitor(validator, scenario.getPickingTicks());
         analyzer = new Analyzer(router);
-        planner = new Planner(scenario, router);
+        planner = new Planner(scenario, router, energy);
         executor = new Executor(simulator, validator);
         orders = new OrderBook(scenario);
-        assignments = new AssignmentPlanner(scenario, new EnergyEstimator(scenario, router), orders);
+        assignments = new AssignmentPlanner(scenario, energy, orders);
     }
 
     public synchronized SnapshotDto advanceTick() {

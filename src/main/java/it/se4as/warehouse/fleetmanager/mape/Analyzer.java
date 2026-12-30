@@ -39,9 +39,10 @@ public final class Analyzer {
             if (!mission.status().isActive()) continue;
             var robot = robots.get(mission.robotId());
             var suspension = state.suspension(mission.missionId());
+            Set<String> busyStations = otherBusyStations(state, mission.missionId());
             if (robot == null || robot.status() == RobotStatus.ERROR) {
                 assessments.add(new Assessment(mission, robot, Problem.NO_TELEMETRY));
-            } else if (suspension != null && suspension.matches(constraints, occupied, robot)) {
+            } else if (suspension != null && suspension.matches(constraints, occupied, busyStations, robot)) {
                 assessments.add(new Assessment(mission, robot, Problem.UNCHANGED));
             } else {
                 if (suspension != null) mission = mission.withProgress(suspension.phase(), mission.events());
@@ -49,6 +50,16 @@ public final class Analyzer {
             }
         }
         return new Analysis(constraints, occupied, assessments);
+    }
+
+    static Set<String> otherBusyStations(Knowledge state, String excludedMissionId) {
+        Set<String> busy = new HashSet<>();
+        for (MissionDto other : state.missions()) {
+            if (other.status().isActive() && !other.missionId().equals(excludedMissionId)) {
+                busy.add(other.stationId());
+            }
+        }
+        return Set.copyOf(busy);
     }
 
     private Problem check(Knowledge state, MissionDto mission, RobotTelemetryDto robot, MapConstraints constraints) {

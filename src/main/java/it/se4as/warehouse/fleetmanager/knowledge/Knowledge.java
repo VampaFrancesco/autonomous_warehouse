@@ -145,9 +145,11 @@ public final class Knowledge {
     }
 
     public record Suspension(MissionStatus phase, MapConstraints constraints, Set<Cell> occupied,
-                             int energy, RobotStatus robotStatus) {
-        public boolean matches(MapConstraints currentConstraints, Set<Cell> currentOccupied, RobotTelemetryDto robot) {
+                             Set<String> busyStations, int energy, RobotStatus robotStatus) {
+        public boolean matches(MapConstraints currentConstraints, Set<Cell> currentOccupied,
+                               Set<String> currentBusyStations, RobotTelemetryDto robot) {
             return constraints.equals(currentConstraints) && occupied.equals(currentOccupied)
+                    && busyStations.equals(currentBusyStations)
                     && energy == robot.energy() && robotStatus == robot.status();
         }
     }

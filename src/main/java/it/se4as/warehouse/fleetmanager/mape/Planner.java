@@ -4,9 +4,12 @@ import it.se4as.warehouse.fleetmanager.knowledge.Knowledge;
 import it.se4as.warehouse.fleetmanager.mape.Analyzer.Analysis;
 import it.se4as.warehouse.fleetmanager.mape.Analyzer.Assessment;
 import it.se4as.warehouse.fleetmanager.mape.Analyzer.Problem;
+import it.se4as.warehouse.fleetmanager.planning.EnergyEstimator;
+import it.se4as.warehouse.fleetmanager.planning.EnergyEstimator.EnergyEstimate;
 import it.se4as.warehouse.fleetmanager.planning.GridRouter;
 import it.se4as.warehouse.fleetmanager.planning.MovementArbitrator;
 import it.se4as.warehouse.model.Cell;
+import it.se4as.warehouse.model.Depot;
 import it.se4as.warehouse.model.MapConstraints;
 import it.se4as.warehouse.model.OrderModels.MissionDto;
 import it.se4as.warehouse.model.OrderModels.MissionStatus;
@@ -14,8 +17,10 @@ import it.se4as.warehouse.model.Protocol.CommandAction;
 import it.se4as.warehouse.model.Protocol.CommandDto;
 import it.se4as.warehouse.model.Protocol.RobotTelemetryDto;
 import it.se4as.warehouse.model.Scenario;
+import it.se4as.warehouse.model.Station;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,20 +33,30 @@ public final class Planner {
     public record StepProposal(MissionDto mission, CommandDto command, Cell currentCell) {
     }
 
+    private record StationCandidate(Station station, EnergyEstimate estimate, List<Cell> returnPath) {
+    }
+
+    private static final Comparator<StationCandidate> STATION_COMPARATOR = Comparator
+            .comparingInt((StationCandidate c) -> c.estimate().estimatedDeliverySteps())
+            .thenComparing(c -> c.station().id());
+
     private final Scenario scenario;
     private final GridRouter gridRouter;
+    private final EnergyEstimator energyEstimator;
     private final MovementArbitrator movementArbitrator;
 
-    public Planner(Scenario scenario, GridRouter gridRouter) {
+    public Planner(Scenario scenario, GridRouter gridRouter, EnergyEstimator energyEstimator) {
         this.scenario = scenario;
         this.gridRouter = gridRouter;
+        this.energyEstimator = energyEstimator;
         this.movementArbitrator = new MovementArbitrator(scenario);
     }
 
     public List<StepProposal> plan(Knowledge state, Analysis analysis) {
         Map<String, StepProposal> proposals = new LinkedHashMap<>();
+        Set<String> claimedStations = new HashSet<>();
         for (Assessment assessment : analysis.missions()) {
-            StepProposal step = propose(state, analysis, assessment);
+            StepProposal step = propose(state, analysis, assessment, claimedStations);
             if (step.command() == null) {
                 state.saveMission(step.mission());
             } else {
@@ -49,7 +64,10 @@ public final class Planner {
             }
         }
 
-        var commands = proposals.values().stream().map(StepProposal::command).toList();
+        long tickPlanVersion = state.planVersion();
+        var commands = proposals.values().stream()
+                .map(step -> alignPlanVersion(step.command(), tickPlanVersion))
+                .toList();
         var result = movementArbitrator.arbitrate(state.snapshot(), commands, state.waitTicks(), analysis.constraints());
         List<StepProposal> plan = new ArrayList<>();
         for (var decision : result.decisions()) {
@@ -59,7 +77,7 @@ public final class Planner {
         return plan;
     }
 
-    private StepProposal propose(Knowledge state, Analysis analysis, Assessment assessment) {
+    private StepProposal propose(Knowledge state, Analysis analysis, Assessment assessment, Set<String> claimedStations) {
         MissionDto mission = assessment.mission();
         RobotTelemetryDto robot = assessment.robot();
         if (assessment.problem() == Problem.NO_TELEMETRY || assessment.problem() == Problem.UNCHANGED) {
@@ -67,13 +85,71 @@ public final class Planner {
         }
         state.resume(mission.missionId());
         if (assessment.problem() == Problem.STATION_CLOSED) {
-            return suspend(state, mission, robot, analysis.constraints(), analysis.occupied());
+            return replaceStation(state, mission, robot, analysis, claimedStations);
         }
         if (assessment.problem() == Problem.NONE) {
             state.clearRetreat(mission.missionId());
             return MissionExecution.prepareStep(mission, robot, state.tick(), state.planVersion());
         }
         return recover(state, mission, robot, analysis, assessment.problem() == Problem.WAIT_LIMIT);
+    }
+
+    private StepProposal replaceStation(Knowledge state, MissionDto mission, RobotTelemetryDto robot,
+                                        Analysis analysis, Set<String> claimedStations) {
+        Cell current = robot.position().toCell();
+        Cell depotCell = depotCellOf(mission);
+        MapConstraints constraints = analysis.constraints();
+        Set<String> busyStations = new HashSet<>(Analyzer.otherBusyStations(state, mission.missionId()));
+        busyStations.addAll(claimedStations);
+
+        // Il robot può comunque lasciare la cella in cui si trova anche se fosse interdetta.
+        Set<Cell> blocked = new HashSet<>(constraints.blockedCells());
+        blocked.remove(current);
+        MapConstraints routingConstraints = new MapConstraints(blocked, constraints.blockedEdges(),
+                constraints.unavailableStations());
+        Cell containerCell = mission.status() == MissionStatus.TO_STATION ? current : depotCell;
+
+        StationCandidate best = null;
+        for (Station candidate : scenario.getStations()) {
+            if (constraints.unavailableStations().contains(candidate.id()) || busyStations.contains(candidate.id())) {
+                continue;
+            }
+            Optional<EnergyEstimate> estimateOpt = energyEstimator.estimateCycle(
+                    current, containerCell, candidate.cell(), depotCell, routingConstraints);
+            if (estimateOpt.isEmpty() || !estimateOpt.get().isFeasibleFor(robot.energy())) {
+                continue;
+            }
+            Optional<List<Cell>> returnPathOpt = gridRouter.shortestPath(candidate.cell(), depotCell, routingConstraints);
+            if (returnPathOpt.isEmpty()) {
+                continue;
+            }
+            StationCandidate option = new StationCandidate(candidate, estimateOpt.get(), returnPathOpt.get());
+            if (best == null || STATION_COMPARATOR.compare(option, best) < 0) {
+                best = option;
+            }
+        }
+
+        if (best == null) {
+            return suspend(state, mission, robot, constraints, analysis.occupied(), busyStations);
+        }
+
+        claimedStations.add(best.station().id());
+        state.clearRetreat(mission.missionId());
+        long version = state.nextPlanVersion();
+        List<Cell> nextPickup = mission.status() == MissionStatus.TO_STATION
+                ? mission.pickupPath() : best.estimate().pickupPath();
+        MissionDto reassigned = mission.withStation(
+                best.station().id(), version, best.estimate().estimatedDeliverySteps(),
+                best.estimate().requiredEnergy(), nextPickup, best.estimate().deliveryPath(), best.returnPath());
+        return MissionExecution.prepareStep(reassigned, robot, state.tick(), version);
+    }
+
+    private Cell depotCellOf(MissionDto mission) {
+        return scenario.getDepots().stream()
+                .filter(depot -> depot.id().equals(mission.depotId()))
+                .map(Depot::cell)
+                .findFirst()
+                .orElseGet(() -> mission.returnPath().getLast());
     }
 
     private StepProposal recover(Knowledge state, MissionDto mission, RobotTelemetryDto robot,
@@ -109,7 +185,8 @@ public final class Planner {
             }
         }
         if (waited) {
-            return suspend(state, mission, robot, constraints, occupied);
+            return suspend(state, mission, robot, constraints, occupied,
+                    Analyzer.otherBusyStations(state, mission.missionId()));
         }
         return MissionExecution.travelStep(mission, tick, planVersion, current, CommandAction.WAIT, null);
     }
@@ -128,10 +205,19 @@ public final class Planner {
                 .findFirst();
     }
 
+    private static CommandDto alignPlanVersion(CommandDto command, long planVersion) {
+        if (command.planVersion() != null && command.planVersion() == planVersion) {
+            return command;
+        }
+        return new CommandDto(command.runId(), command.robotId(), command.commandId(), planVersion,
+                command.validTick(), command.action(), command.missionId(), command.destination());
+    }
+
     private static StepProposal suspend(Knowledge state, MissionDto mission, RobotTelemetryDto robot,
-                                        MapConstraints constraints, Set<Cell> occupied) {
-        state.suspend(mission.missionId(),
-                new Knowledge.Suspension(mission.status(), constraints, Set.copyOf(occupied), robot.energy(), robot.status()));
+                                        MapConstraints constraints, Set<Cell> occupied, Set<String> busyStations) {
+        state.suspend(mission.missionId(), new Knowledge.Suspension(
+                mission.status(), constraints, Set.copyOf(occupied), Set.copyOf(busyStations),
+                robot.energy(), robot.status()));
         return new StepProposal(mission.withProgress(MissionStatus.SUSPENDED, mission.events()), null,
                 robot.position().toCell());
     }
