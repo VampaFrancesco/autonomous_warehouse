@@ -1,15 +1,13 @@
 package it.se4as.warehouse.simulator;
 
-import it.se4as.warehouse.components.Cell;
-import it.se4as.warehouse.components.Depot;
-import it.se4as.warehouse.components.Scenario;
-import it.se4as.warehouse.protocol.Protocol.CommandDto;
-import it.se4as.warehouse.protocol.Protocol.CommandResultDto;
-import it.se4as.warehouse.protocol.Protocol.PositionDto;
-import it.se4as.warehouse.protocol.Protocol.RejectionReason;
-import it.se4as.warehouse.protocol.Protocol.RobotStatus;
-import it.se4as.warehouse.simulator.SimulatorService.MutableRobotState;
-import it.se4as.warehouse.simulator.SimulatorService.SimulationRunState;
+import it.se4as.warehouse.model.Cell;
+import it.se4as.warehouse.model.Depot;
+import it.se4as.warehouse.model.Protocol.CommandDto;
+import it.se4as.warehouse.model.Protocol.CommandResultDto;
+import it.se4as.warehouse.model.Protocol.PositionDto;
+import it.se4as.warehouse.model.Protocol.RejectionReason;
+import it.se4as.warehouse.model.Protocol.RobotStatus;
+import it.se4as.warehouse.model.Scenario;
 
 @FunctionalInterface
 public interface CommandExecutor {

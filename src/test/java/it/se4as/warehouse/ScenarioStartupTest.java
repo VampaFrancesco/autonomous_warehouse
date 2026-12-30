@@ -2,11 +2,11 @@ package it.se4as.warehouse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import it.se4as.warehouse.components.Cell;
-import it.se4as.warehouse.components.Depot;
-import it.se4as.warehouse.components.Robot;
-import it.se4as.warehouse.components.Scenario;
-import it.se4as.warehouse.components.Station;
+import it.se4as.warehouse.model.Cell;
+import it.se4as.warehouse.model.Depot;
+import it.se4as.warehouse.model.Robot;
+import it.se4as.warehouse.model.Scenario;
+import it.se4as.warehouse.model.Station;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

@@ -1,0 +1,58 @@
+x-warehouse: &warehouse
+  build: .
+  image: ${WAREHOUSE_IMAGE:-autonomous-warehouse:local}
+  healthcheck:
+    test: [CMD, curl, --fail, --silent, http://127.0.0.1:8080/actuator/health]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+
+services:
+  simulator:
+    <<: *warehouse
+    environment:
+      SPRING_PROFILES_ACTIVE: simulator
+      SPRING_WEB_RESOURCES_ADD_MAPPINGS: "false"
+
+  coordinator:
+    <<: *warehouse
+    environment:
+      SPRING_PROFILES_ACTIVE: coordinator
+      WAREHOUSE_SIMULATOR_BASE_URL: http://simulator:8080
+      WAREHOUSE_INFLUX_URL: http://influxdb:8086
+      WAREHOUSE_INFLUX_TOKEN: ${WAREHOUSE_INFLUX_TOKEN:-warehouse-local-demo-token}
+      WAREHOUSE_LOGS: /app/logs
+    volumes:
+      - logs:/app/logs
+    depends_on:
+      influxdb:
+        condition: service_healthy
+      simulator:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WAREHOUSE_PORT:-8080}:8080"
+
+  influxdb:
+    image: influxdb:2.7.4
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: warehouse
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${WAREHOUSE_INFLUX_PASSWORD:-warehouse-demo}
+      DOCKER_INFLUXDB_INIT_ORG: se4as
+      DOCKER_INFLUXDB_INIT_BUCKET: warehouse
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${WAREHOUSE_INFLUX_TOKEN:-warehouse-local-demo-token}
+    volumes:
+      - influx-data:/var/lib/influxdb2
+      - influx-config:/etc/influxdb2
+    ports:
+      - "127.0.0.1:${WAREHOUSE_INFLUX_PORT:-18086}:8086"
+    healthcheck:
+      test: ["CMD-SHELL", 'influx bucket list --host http://localhost:8086 --org se4as --token "$$DOCKER_INFLUXDB_INIT_ADMIN_TOKEN" --name warehouse | grep -q warehouse']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  logs:
+  influx-data:
+  influx-config:

@@ -10,5 +10,6 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /workspace/target/*.jar /app/app.jar
+RUN mkdir -p /app/logs && chown 10001:10001 /app/logs
 USER 10001:10001
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
